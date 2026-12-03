@@ -333,11 +333,11 @@ func (s *feedService) rewritePlaylist(r io.Reader, srcURL *url.URL, sizeHint int
 				continue
 			}
 			skipURI = false
-			out.WriteString(line)
+			out.WriteString(s.rewriteCommentURLs(line, writeURI))
 		case strings.HasPrefix(trimmed, "#EXT-X-"):
-			out.WriteString(rewriteAttrURI(line, srcURL, writeURI))
+			out.WriteString(s.rewriteCommentURLs(rewriteAttrURI(line, srcURL, writeURI), writeURI))
 		case trimmed == "" || strings.HasPrefix(trimmed, "#"):
-			out.WriteString(line)
+			out.WriteString(s.rewriteCommentURLs(line, writeURI))
 		default:
 			if skipURI {
 				skipURI = false
@@ -399,6 +399,13 @@ func applyBaseURL(body, baseURL string) string {
 // Explicit writes rather than fmt.Fprintf: this runs once per playlist line,
 // and a full channel list is tens of thousands of lines.
 func (s *feedService) writeStreamURI(out *strings.Builder, resolved *url.URL) {
+	// The upstream's guide has its own route, which also keeps views, who are
+	// refused scripts under their stream links, able to load it.
+	if s.upstreamCreds != (Credentials{}) && resolved.Path == "/xmltv.php" && s.onUpstreamOrigin(resolved) {
+		query := url.Values{"username": {s.creds.Username}, "password": {s.creds.Password}}
+		out.WriteString(baseURLPlaceholder + epgLinkPrefix + query.Encode())
+		return
+	}
 	path, query := s.hideCredentials().apply(resolved.EscapedPath(), resolved.RawQuery)
 	prefix, rest := streamURIPathParts(path, s.creds)
 	out.WriteString(baseURLPlaceholder)
@@ -439,6 +446,9 @@ const fallbackStreamPrefix = "stream"
 // streamURIPathParts never emits it as a real prefix, so streamURIPath can
 // tell this shape apart from both the standard and fallback ones.
 const bareCredsStreamPrefix = "bare-creds"
+
+// epgLinkPrefix starts a rewritten link to the guide, after baseURLPlaceholder.
+const epgLinkPrefix = "/epg?"
 
 // streamURIPathParts splits a credential-swapped upstream path — this feed's
 // username/password already standing where the upstream's did — into the

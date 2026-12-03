@@ -823,3 +823,29 @@ func TestServeWith_FiniteTSWithoutLengthIsNotReplayedForever(t *testing.T) {
 		upstream.Close()
 	}
 }
+
+func TestRewritePlaylist_HidesUpstreamInHeaderAttributes(t *testing.T) {
+	s := newTestService(t, "http://upstream.example.com/get.php?username=u1&password=p1")
+	srcURL, _ := url.Parse("http://upstream.example.com/get.php")
+
+	body := []byte(`#EXTM3U url-tvg="http://upstream.example.com/xmltv.php?username=u1&password=p1,https://public.example/guide.xml" x-tvg-url=http://upstream.example.com/other.xml
+#EXTINF:-1 tvg-logo="http://upstream.example.com/logo.png",News
+#EXTVLCOPT:http-referrer=http://cdn.example/u1/p1/page
+#EXTINF:-1 tvg-logo=http://public.example/logo.png,Sports
+http://upstream.example.com/live/u1/p1/1.ts
+`)
+
+	out, err := rewriteBody(s, body, srcURL)
+	require.NoError(t, err)
+	for _, leak := range []string{"upstream.example.com", "u1", "p1", "cdn.example"} {
+		assert.NotContains(t, out, leak)
+	}
+	assert.Contains(t, out, "/epg?password=secret&username=alice,https://public.example/guide.xml\"")
+	assert.Contains(t, out, "tvg-logo=http://public.example/logo.png,Sports")
+	assert.Contains(t, out, "\",News")
+
+	view := swapLinkCredentials(strings.SplitN(out, "\n", 2)[0], s.creds, Credentials{Username: "viewer", Password: "vpw"})
+	assert.Contains(t, view, "/epg?password=vpw&username=viewer,https://public.example/guide.xml")
+	assert.NotContains(t, view, "alice")
+	assert.NotContains(t, view, "secret")
+}

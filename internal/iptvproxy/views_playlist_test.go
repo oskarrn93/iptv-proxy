@@ -201,3 +201,13 @@ func TestView_StreamRestoresViewCredentials(t *testing.T) {
 		assert.Equal(t, http.StatusNotFound, get(p, target).Code, target)
 	}
 }
+
+func TestSwapLinkCredentials_Commas(t *testing.T) {
+	feed, view := Credentials{Username: "alice", Password: "secret"}, Credentials{Username: "v", Password: "w"}
+	link := baseURLPlaceholder + "/hls/alice/secret/"
+	swapped := baseURLPlaceholder + "/hls/v/w/"
+
+	assert.Equal(t, swapped+"a,b/w/s.ts", swapLinkCredentials(link+"a,b/secret/s.ts", feed, view))
+	assert.Equal(t, "x="+swapped+"l.png?k=1,My, Name", swapLinkCredentials("x="+link+"l.png?k=1,My, Name", feed, view))
+	assert.Equal(t, `"`+swapped+"a,"+swapped+`b"`, swapLinkCredentials(`"`+link+"a,"+link+`b"`, feed, view))
+}

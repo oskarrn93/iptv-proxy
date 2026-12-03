@@ -76,6 +76,13 @@ func swapLinkCredentials(line string, from, to Credentials) string {
 		if !found {
 			return out.String()
 		}
+		if query, isGuide := strings.CutPrefix("/"+after, epgLinkPrefix); isGuide {
+			end := linkEnd("?"+query) - 1
+			_, swapped := swap.apply("", query[:end])
+			out.WriteString(baseURLPlaceholder + epgLinkPrefix + swapped)
+			line = query[end:]
+			continue
+		}
 		out.WriteString(baseURLPlaceholder + "/")
 		prefix, tail, ok := strings.Cut(after, "/")
 		if !ok {
@@ -90,10 +97,7 @@ func swapLinkCredentials(line string, from, to Credentials) string {
 		}
 		out.WriteString(to.Username + "/" + to.Password + "/")
 
-		end := strings.IndexAny(rest, "\"' \t\x00")
-		if end < 0 {
-			end = len(rest)
-		}
+		end := linkEnd(rest)
 		linkPath, linkQuery, _ := strings.Cut(rest[:end], "?")
 		linkPath, linkQuery = swap.apply(linkPath, linkQuery)
 		out.WriteString(linkPath)
@@ -102,6 +106,22 @@ func swapLinkCredentials(line string, from, to Credentials) string {
 		}
 		line = rest[end:]
 	}
+}
+
+// linkEnd is where the link starting s stops, on a line that may go on. A
+// comma may belong to a path, but in a rewritten query it separates list items
+// or starts an #EXTINF name.
+func linkEnd(s string) int {
+	end := strings.IndexAny(s, "\"' \t\x00")
+	if end < 0 {
+		end = len(s)
+	}
+	if q := strings.IndexByte(s[:end], '?'); q >= 0 {
+		if comma := strings.IndexByte(s[q:end], ','); comma >= 0 {
+			end = q + comma
+		}
+	}
+	return len(strings.TrimRight(s[:end], ","))
 }
 
 // buildViewPlaylist filters body (a feed's rewritten playlist) down to what m
