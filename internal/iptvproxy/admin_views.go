@@ -145,7 +145,8 @@ func (p *Proxy) handleAdminViewSave(w http.ResponseWriter, r *http.Request) {
 	}
 	// A name is the view's identity in the URL and the store, so an existing
 	// view can't be renamed.
-	if original := r.PostFormValue("original"); original != "" && original != v.Name {
+	original := r.PostFormValue("original")
+	if original != "" && original != v.Name {
 		http.Error(w, "a view cannot be renamed", http.StatusUnprocessableEntity)
 		return
 	}
@@ -156,7 +157,11 @@ func (p *Proxy) handleAdminViewSave(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	if err := p.views.Put(v); err != nil {
+	save := p.views.Put
+	if original == "" {
+		save = p.views.Create
+	}
+	if err := save(v); err != nil {
 		status := http.StatusInternalServerError
 		if errors.Is(err, errViewInvalid) {
 			status = http.StatusUnprocessableEntity
