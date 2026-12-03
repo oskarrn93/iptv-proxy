@@ -408,8 +408,8 @@ func (p *Proxy) handleShortStream(w http.ResponseWriter, r *http.Request) {
 // unknown token gets the same 404 as one that never existed. A nested
 // playlist URI arrives as an encrypted ref (see shareURIWriter) that only
 // this share's key opens, so a viewer can neither read the upstream URL (and
-// the credentials in it) nor forge a ref to some other path; the decrypted
-// URL is still held to the share's own upstream scheme and host.
+// the credentials in it) nor forge a ref; whatever host it names, the upstream
+// playlist is what named it.
 func (p *Proxy) handleShare(w http.ResponseWriter, r *http.Request) {
 	token := r.PathValue("token")
 	sh, ok := p.shares.lookup(token)
@@ -421,7 +421,7 @@ func (p *Proxy) handleShare(w http.ResponseWriter, r *http.Request) {
 	target := sh.target
 	if ref := r.URL.Query().Get("ref"); ref != "" {
 		u, err := sh.openRef(ref)
-		if err != nil || u.Scheme != sh.target.Scheme || u.Host != sh.target.Host {
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
 			http.Error(w, "bad ref param", http.StatusBadRequest)
 			return
 		}

@@ -219,25 +219,36 @@ func TestRewritePlaylist(t *testing.T) {
 	assert.Contains(t, targets, "http://upstream.example.com/live/segment2.ts?token=abc")
 }
 
-// TestRewritePlaylist_ForeignHostFoldsOntoUpstream pins the deliberate limit
-// of rebuilding targets from config: a playlist URI pointing somewhere other
-// than the configured upstream is still rewritten (its host must not leak),
-// but resolves back against the upstream host, not the original one. Xtream
-// feeds serve their segments from the upstream host, and pinning it is what
-// makes a /stream request unable to reach any other address at all.
-func TestRewritePlaylist_ForeignHostFoldsOntoUpstream(t *testing.T) {
-	s := newTestService(t, "http://upstream.example.com/get.php")
+// A URI on another host is rewritten like any other (its host must not leak),
+// and the link leads back to that host.
+func TestRewritePlaylist_ForeignHostIsCarriedSealed(t *testing.T) {
+	s := newTestService(t, "http://upstream.example.com/get.php?username=u1&password=p1")
 	srcURL, _ := url.Parse("http://upstream.example.com/live/index.m3u8")
 
-	body := []byte("#EXTM3U\n#EXTINF:10,\nhttp://other.com/segment2.ts\n")
+	body := []byte("#EXTM3U\n#EXTINF:10,\nhttps://other.com:8443/hls/u1/p1/segment2.ts?t=1\n")
 
 	out, err := rewriteBody(s, body, srcURL)
 	require.NoError(t, err)
 	assert.NotContains(t, out, "other.com")
+	assert.NotContains(t, out, "u1")
 
 	targets := resolveStreamLinks(t, s, out)
 	require.Len(t, targets, 1)
-	assert.Equal(t, "http://upstream.example.com/segment2.ts", targets[0])
+	assert.Equal(t, "https://other.com:8443/hls/u1/p1/segment2.ts?t=1", targets[0])
+}
+
+// The sealed origin is good for its own path only, and only for the feed that
+// sealed it.
+func TestStreamTarget_IgnoresMisusedOrigin(t *testing.T) {
+	s := newTestService(t, "http://upstream.example.com/get.php")
+	foreign, _ := url.Parse("http://other.com/a.ts")
+	sealed := originParam + "=" + s.origins.seal(foreign)
+
+	assert.Equal(t, "other.com", s.streamTarget(fallbackStreamPrefix, "a.ts", sealed).Host)
+	assert.Equal(t, "upstream.example.com", s.streamTarget(fallbackStreamPrefix, "b.ts", sealed).Host)
+	assert.Equal(t, "upstream.example.com", s.streamTarget(fallbackStreamPrefix, "a.ts", originParam+"=forged").Host)
+	other := newTestService(t, "http://upstream.example.com/get.php?x=1")
+	assert.Equal(t, "upstream.example.com", other.streamTarget(fallbackStreamPrefix, "a.ts", sealed).Host)
 }
 
 func TestRewritePlaylist_ExcludeGroupPrefixes(t *testing.T) {

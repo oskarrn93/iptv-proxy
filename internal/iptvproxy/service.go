@@ -61,6 +61,7 @@ type feedService struct {
 	upstreamCreds Credentials
 	repo          *upstreamRepository
 	logger        *slog.Logger
+	origins       originSealer
 	metrics       *feedMetrics
 	// clientBufferDelay configures the live-TS delay buffer (see
 	// streamLive/delayedReader): nil disables it, otherwise its value is how
@@ -198,6 +199,7 @@ func newFeedService(cfg FeedConfig, repo *upstreamRepository, logger *slog.Logge
 		excludeGroupPrefixes: lowercaseAll(cfg.ExcludeGroupPrefixes),
 		creds:                cfg.Credentials,
 		upstreamCreds:        upstreamCreds,
+		origins:              newOriginSealer(cfg),
 		repo:                 repo,
 		logger:               logger,
 		metrics:              metrics,
@@ -229,14 +231,25 @@ func (s *feedService) matches(creds Credentials) (userOK, passOK bool) {
 }
 
 // streamTarget rebuilds the upstream URL a rewritten stream link stands for:
-// this feed's configured upstream scheme and host, with the link's path and
-// query put back the way writeStreamURI found them. The host comes from config
-// and never from the request, so a /stream request can only ever reach the
-// configured upstream — which is why nothing here has to check that the target
-// isn't a LAN address.
+// the link's path and query put back the way writeStreamURI found them, on this
+// feed's configured upstream scheme and host. The only other host reachable is
+// one the upstream itself pointed at, sealed into the link for that very path
+// (see originParam) — a client can't name one, which is why nothing here has to
+// check that the target isn't a LAN address.
 func (s *feedService) streamTarget(prefix, rest, rawQuery string) *url.URL {
+	rawQuery, sealed := cutOriginParam(rawQuery)
 	path, query := s.restoreCredentials().apply(streamURIPath(prefix, s.creds, rest), rawQuery)
-	return &url.URL{Scheme: s.target.Scheme, Host: s.target.Host, Path: path, RawQuery: query}
+	target := &url.URL{Scheme: s.target.Scheme, Host: s.target.Host, Path: path, RawQuery: query}
+	if origin, ok := s.origins.open(sealed, path); ok {
+		target.Scheme, target.Host = origin.Scheme, origin.Host
+	}
+	return target
+}
+
+// onUpstreamOrigin reports whether u is on the configured upstream's own
+// scheme and host.
+func (s *feedService) onUpstreamOrigin(u *url.URL) bool {
+	return strings.EqualFold(u.Scheme, s.target.Scheme) && strings.EqualFold(u.Host, s.target.Host)
 }
 
 // epgTarget is this feed's upstream XMLTV guide URL: the same scheme/host as
@@ -397,9 +410,16 @@ func (s *feedService) writeStreamURI(out *strings.Builder, resolved *url.URL) {
 	out.WriteString(s.creds.Password)
 	out.WriteByte('/')
 	out.WriteString(rest)
+	separator := byte('?')
 	if query != "" {
-		out.WriteByte('?')
+		out.WriteByte(separator)
 		out.WriteString(query)
+		separator = '&'
+	}
+	if (resolved.Scheme == "http" || resolved.Scheme == "https") && !s.onUpstreamOrigin(resolved) {
+		out.WriteByte(separator)
+		out.WriteString(originParam + "=")
+		out.WriteString(s.origins.seal(resolved))
 	}
 }
 
