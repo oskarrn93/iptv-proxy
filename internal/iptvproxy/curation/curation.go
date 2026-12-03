@@ -46,11 +46,28 @@ func GroupTitle(extinf string) (string, bool) {
 	return m[1], true
 }
 
-// DisplayName returns the channel name from a #EXTINF line: the text after its
-// last comma, per the M3U EXTINF format (duration,title — any tvg-* attributes
-// precede the comma, never follow it).
+// DisplayName returns the channel name from a #EXTINF line: everything after
+// the comma that ends the duration and attributes. The name may contain commas
+// itself, and so may a quoted attribute value.
 func DisplayName(extinf string) string {
-	if idx := strings.LastIndex(extinf, ","); idx != -1 && idx+1 < len(extinf) {
+	idx, quoted := -1, false
+scan:
+	for i := 0; i < len(extinf); i++ {
+		switch extinf[i] {
+		case '"':
+			quoted = !quoted
+		case ',':
+			if !quoted {
+				idx = i
+				break scan
+			}
+		}
+	}
+	// An unbalanced quote hides every separator; take the last comma then.
+	if idx == -1 {
+		idx = strings.LastIndex(extinf, ",")
+	}
+	if idx != -1 && idx+1 < len(extinf) {
 		return strings.TrimSpace(extinf[idx+1:])
 	}
 	return extinf

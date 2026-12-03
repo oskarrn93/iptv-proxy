@@ -92,3 +92,17 @@ func TestOrphans(t *testing.T) {
 	require.NoError(t, err)
 	assert.ElementsMatch(t, []string{"name:gone", "id:9"}, m.Orphans([]Entry{{Name: "Here"}}))
 }
+
+func TestDisplayName(t *testing.T) {
+	for line, want := range map[string]string{
+		`#EXTINF:-1,BBC`: "BBC",
+		`#EXTINF:-1 group-title="News",Adult, XXX`: "Adult, XXX",
+		`#EXTINF:-1 group-title="A,B",Name`:        "Name",
+		`#EXTINF:-1,The "Best, Of" Channel`:        `The "Best, Of" Channel`,
+		`#EXTINF:-1 group-title="unbalanced,Name`:  "Name",
+	} {
+		if got := DisplayName(line); got != want {
+			t.Errorf("DisplayName(%q) = %q, want %q", line, got, want)
+		}
+	}
+}
