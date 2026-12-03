@@ -121,3 +121,20 @@ func TestViewXtream_CannotBypassTheFilter(t *testing.T) {
 	rec = get(p, "/panel_api.php?username=alice&password=secret&action=get_live_streams")
 	assert.Equal(t, http.StatusOK, rec.Code, "feeds keep the alias")
 }
+
+func TestViewQuery_RejectsAmbiguousParameters(t *testing.T) {
+	for _, raw := range []string{
+		"%20action=get_live_streams",
+		"+action=get_live_streams",
+		"action%5B%5D=get_live_streams",
+		"action%00=get_live_streams",
+		"action=a&action=b",
+		"a=1;action=get_live_streams",
+	} {
+		_, err := viewQuery(raw)
+		assert.Error(t, err, raw)
+	}
+	got, err := viewQuery("username=v&password=p&action=get_live_streams&category_id=1")
+	assert.NoError(t, err)
+	assert.Equal(t, "action=get_live_streams&category_id=1&password=p&username=v", got)
+}

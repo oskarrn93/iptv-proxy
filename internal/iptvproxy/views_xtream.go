@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strconv"
 
 	"github.com/oskarrn93/iptv-proxy/internal/iptvproxy/curation"
@@ -28,14 +29,36 @@ func (s *feedService) forView(c Credentials) *feedService {
 // (VOD, series, EPG lookups, login) passes through unfiltered, with the view's
 // own credentials in place of the upstream's.
 func (p *Proxy) serveViewXtreamAPI(ctx context.Context, w http.ResponseWriter, header http.Header, rawQuery, baseURL string, f *feedService, v *resolvedView) {
-	// The proxy and the upstream must agree on which action runs: a repeated
-	// parameter could show the filter one and the upstream another.
-	if query, _ := url.ParseQuery(rawQuery); len(query["action"]) > 1 {
-		http.Error(w, "repeated action parameter", http.StatusBadRequest)
+	rawQuery, err := viewQuery(rawQuery)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 	vs := f.forView(v.Credentials)
 	vs.serveXtreamAPI(ctx, w, header, rawQuery, baseURL, vs.liveFilter(ctx, header, rawQuery, v.Matcher))
+}
+
+// plainParamName is a parameter name every server reads the same way. PHP
+// upstreams rewrite others (" action", "action[]"), which would let the
+// upstream run an action the filter never saw.
+var plainParamName = regexp.MustCompile(`^[A-Za-z0-9_]+$`)
+
+// viewQuery re-encodes a view's query so the proxy and the upstream agree on
+// which action runs.
+func viewQuery(rawQuery string) (string, error) {
+	query, err := url.ParseQuery(rawQuery)
+	if err != nil {
+		return "", errors.New("malformed query")
+	}
+	for name := range query {
+		if !plainParamName.MatchString(name) {
+			return "", errors.New("unsupported parameter name")
+		}
+	}
+	if len(query["action"]) > 1 {
+		return "", errors.New("repeated action parameter")
+	}
+	return query.Encode(), nil
 }
 
 // liveFilter returns the filter for the request's action, or nil when the
