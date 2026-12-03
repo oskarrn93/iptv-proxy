@@ -35,8 +35,7 @@ type Proxy struct {
 	// oidc is the optional /admin/* OpenID Connect login (see adminOnly).
 	oidc *adminOIDC
 	// views is nil unless views_file is configured.
-	views         *viewStore
-	viewPlaylists viewPlaylists
+	views *viewStore
 }
 
 func NewProxy(cfg *Config, logger *slog.Logger, metricsEnabled bool) (*Proxy, error) {
@@ -481,9 +480,10 @@ func (p *Proxy) handleCreateShare(w http.ResponseWriter, r *http.Request) {
 	}
 
 	target := feed.streamTarget(prefix, rest, channelURL.RawQuery)
-	token, expiresAt := p.shares.create(feed, target, classifySessionKind(prefix), ttl, req.ChannelName)
+	kind := classifySessionKind(prefix)
+	token, expiresAt := p.shares.create(feed, target, kind, ttl, req.ChannelName)
 
-	logger.InfoContext(r.Context(), "share created", "feed", feed.name, "kind", classifySessionKind(prefix), "expires_at", expiresAt)
+	logger.InfoContext(r.Context(), "share created", "feed", feed.name, "kind", kind, "expires_at", expiresAt)
 
 	// An HTML fragment, not JSON: the admin page's #result swaps this
 	// directly in (hx-target="#result" hx-swap="innerHTML" on the form), the

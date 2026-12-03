@@ -2,6 +2,7 @@ package iptvproxy
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
@@ -133,8 +134,7 @@ func shouldRewritePlaylist(target *url.URL, contentType string, peeked []byte) b
 	return bytes.HasPrefix(bytes.TrimSpace(peeked), []byte("#EXTM3U"))
 }
 
-// isTSPath reports whether a URL looks like raw MPEG-TS from its path alone —
-// the only signal available before a response has arrived.
+// isTSPath reports whether a URL looks like raw MPEG-TS from its path alone.
 func isTSPath(target *url.URL) bool {
 	path := strings.ToLower(target.Path)
 	return strings.Contains(path, "/ts/stream") || strings.HasSuffix(path, ".ts")
@@ -214,13 +214,16 @@ type readCloserWrapper struct {
 	io.Closer
 }
 
-// sleepWithBackoff sleeps for wait plus jitter, then returns the next (doubled)
+// sleepWithBackoff sleeps for wait plus jitter, or until ctx is done, then returns the next (doubled)
 // wait — both capped at maxRetryDelay. Returning the next value keeps the
 // doubling visible at the call site instead of hiding it behind a pointer.
 // Shared by the repository's fetch retry loop and the service's stream
 // reconnect loop.
-func sleepWithBackoff(wait time.Duration) time.Duration {
+func sleepWithBackoff(ctx context.Context, wait time.Duration) time.Duration {
 	jitter := time.Duration(mrand.Int63n(int64(wait/2 + time.Millisecond)))
-	time.Sleep(min(wait+jitter, maxRetryDelay))
+	select {
+	case <-time.After(min(wait+jitter, maxRetryDelay)):
+	case <-ctx.Done():
+	}
 	return min(wait*2, maxRetryDelay)
 }

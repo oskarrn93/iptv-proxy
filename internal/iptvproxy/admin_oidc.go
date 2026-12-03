@@ -52,8 +52,8 @@ type OIDCConfig struct {
 
 // oidcIdentity is what the provider vouched for.
 type oidcIdentity struct {
-	Email         string
-	EmailVerified bool
+	Email         string `json:"email"`
+	EmailVerified bool   `json:"email_verified"`
 }
 
 // oidcBackend is the identity provider side of the login, behind an interface
@@ -147,14 +147,11 @@ func (p *oidcProvider) exchange(ctx context.Context, code, verifier, nonce strin
 	if subtle.ConstantTimeCompare([]byte(idToken.Nonce), []byte(nonce)) != 1 {
 		return oidcIdentity{}, errors.New("nonce mismatch")
 	}
-	var claims struct {
-		Email         string `json:"email"`
-		EmailVerified bool   `json:"email_verified"`
-	}
-	if err := idToken.Claims(&claims); err != nil {
+	var identity oidcIdentity
+	if err := idToken.Claims(&identity); err != nil {
 		return oidcIdentity{}, err
 	}
-	return oidcIdentity{Email: claims.Email, EmailVerified: claims.EmailVerified}, nil
+	return identity, nil
 }
 
 // sign returns value tamper-proofed as "<value>.<mac>". Both halves are

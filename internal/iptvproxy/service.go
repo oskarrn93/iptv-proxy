@@ -14,6 +14,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/oskarrn93/iptv-proxy/internal/iptvproxy/curation"
 )
 
 const maxReconnects = 3
@@ -49,21 +51,12 @@ type feedService struct {
 	// excludeGroupPrefixes is cfg.ExcludeGroupPrefixes lowercased once here
 	// rather than per playlist line (see FeedConfig.ExcludeGroupPrefixes).
 	excludeGroupPrefixes []string
-	// hideCredentials swaps the upstream's own credentials out of a URL for
-	// this feed's; restoreCredentials swaps them back. Together they are what
-	// lets a rewritten link stand in for an upstream URL without carrying it:
-	// the link holds the feed's credentials in the exact spots the upstream's
-	// occupied, and streamTarget puts the upstream's back before fetching.
-	hideCredentials    credentialSwap
-	restoreCredentials credentialSwap
 	// creds are this feed's own configured credentials, written into every
 	// rewritten link (see writeStreamURI) and matched against an incoming
 	// /stream request to find the feed again.
 	creds Credentials
 	// upstreamCreds are the credentials this feed's own upstream_url embeds
-	// (zero if it embeds none), used to build the EPG target (see epgTarget)
-	// — the one place besides hideCredentials/restoreCredentials that needs
-	// the upstream's own pair rather than this feed's.
+	// (zero if it embeds none).
 	upstreamCreds Credentials
 	repo          *upstreamRepository
 	logger        *slog.Logger
@@ -192,11 +185,6 @@ func newFeedService(cfg FeedConfig, repo *upstreamRepository, logger *slog.Logge
 		}
 	}
 
-	// The two swaps are exact mirrors of each other, so only one is spelled
-	// out: deriving the other states that relationship rather than leaving a
-	// reader to verify the field assignments line up.
-	hide := credentialSwap{from: upstreamCreds, to: cfg.Credentials}
-
 	var clientBufferDelay *time.Duration
 	if clientBuffer.IsEnabled() {
 		clientBufferDelay = &clientBuffer.Duration
@@ -207,8 +195,6 @@ func newFeedService(cfg FeedConfig, repo *upstreamRepository, logger *slog.Logge
 		target:               target,
 		timeout:              cfg.Timeout,
 		excludeGroupPrefixes: lowercaseAll(cfg.ExcludeGroupPrefixes),
-		hideCredentials:      hide,
-		restoreCredentials:   hide.reversed(),
 		creds:                cfg.Credentials,
 		upstreamCreds:        upstreamCreds,
 		repo:                 repo,
@@ -219,6 +205,19 @@ func newFeedService(cfg FeedConfig, repo *upstreamRepository, logger *slog.Logge
 		clientBufferDelay:    clientBufferDelay,
 		liveTargets:          newLiveTargetTracker(),
 	}, nil
+}
+
+// hideCredentials swaps the upstream's own credentials out of a URL for this
+// feed's; restoreCredentials swaps them back. Together they are what lets a
+// rewritten link stand in for an upstream URL without carrying it: the link
+// holds the feed's credentials in the exact spots the upstream's occupied, and
+// streamTarget puts the upstream's back before fetching.
+func (s *feedService) hideCredentials() credentialSwap {
+	return credentialSwap{from: s.upstreamCreds, to: s.creds}
+}
+
+func (s *feedService) restoreCredentials() credentialSwap {
+	return s.hideCredentials().reversed()
 }
 
 // matches reports whether creds are exactly this feed's own. The service that
@@ -235,7 +234,7 @@ func (s *feedService) matches(creds Credentials) (userOK, passOK bool) {
 // configured upstream — which is why nothing here has to check that the target
 // isn't a LAN address.
 func (s *feedService) streamTarget(prefix, rest, rawQuery string) *url.URL {
-	path, query := s.restoreCredentials.apply(streamURIPath(prefix, s.creds, rest), rawQuery)
+	path, query := s.restoreCredentials().apply(streamURIPath(prefix, s.creds, rest), rawQuery)
 	return &url.URL{Scheme: s.target.Scheme, Host: s.target.Host, Path: path, RawQuery: query}
 }
 
@@ -254,12 +253,6 @@ func (s *feedService) epgTarget() *url.URL {
 	return target
 }
 
-// groupTitlePattern extracts an #EXTINF line's group-title="..." attribute,
-// which is the only signal an Xtream m3u_plus channel list gives for which
-// category (live channel group, "Movies: <genre>", "Series: <show>") an
-// entry belongs to.
-var groupTitlePattern = regexp.MustCompile(`(?i)group-title="([^"]*)"`)
-
 // excludeEntry reports whether an #EXTINF line's group-title matches one of
 // this feed's configured excludeGroupPrefixes (see FeedConfig.ExcludeGroupPrefixes),
 // e.g. filtering "Movies:"/"Series:" VOD entries out of a channel list.
@@ -267,11 +260,11 @@ func (s *feedService) excludeEntry(extinfLine string) bool {
 	if len(s.excludeGroupPrefixes) == 0 {
 		return false
 	}
-	m := groupTitlePattern.FindStringSubmatch(extinfLine)
-	if m == nil {
+	group, ok := curation.GroupTitle(extinfLine)
+	if !ok {
 		return false
 	}
-	group := strings.ToLower(m[1])
+	group = strings.ToLower(group)
 	for _, prefix := range s.excludeGroupPrefixes {
 		if strings.HasPrefix(group, prefix) {
 			return true
@@ -282,7 +275,7 @@ func (s *feedService) excludeEntry(extinfLine string) bool {
 
 // uriWriter writes the link that stands in for one resolved upstream URI into
 // a playlist being rewritten. writeStreamURI is the default (Xtream-shaped
-// feed links); serveShare passes shareURIWriter instead, so the same rewrite
+// feed links); handleShare passes shareURIWriter instead, so the same rewrite
 // pass can back either a normal /stream link or a token-scoped /share one
 // without duplicating rewritePlaylist/rewriteAttrURI/serve for the latter.
 type uriWriter func(out *strings.Builder, resolved *url.URL)
@@ -392,7 +385,7 @@ func applyBaseURL(body, baseURL string) string {
 // Explicit writes rather than fmt.Fprintf: this runs once per playlist line,
 // and a full channel list is tens of thousands of lines.
 func (s *feedService) writeStreamURI(out *strings.Builder, resolved *url.URL) {
-	path, query := s.hideCredentials.apply(resolved.EscapedPath(), resolved.RawQuery)
+	path, query := s.hideCredentials().apply(resolved.EscapedPath(), resolved.RawQuery)
 	prefix, rest := streamURIPathParts(path, s.creds)
 	out.WriteString(baseURLPlaceholder)
 	out.WriteByte('/')
@@ -600,7 +593,7 @@ func (s *feedService) readAndRewrite(ctx context.Context, body io.Reader, target
 }
 
 // fetchEPG fetches this feed's XMLTV guide from upstream. Only ever called
-// from inside epgGroup.Do, for the same reason fetchPlaylist is: its result is
+// from inside epgCache.getOrFetch, for the same reason fetchPlaylist is: its result is
 // shared across every request coalesced onto the same call, so it fetches
 // with a context detached from any single caller rather than the request that
 // happened to trigger it.
@@ -734,7 +727,7 @@ func (s *feedService) serve(reqCtx context.Context, w http.ResponseWriter, reqHe
 }
 
 // serveWith is serve with the playlist-rewrite link strategy pulled out as a
-// parameter, so serveShare can reuse the exact same fetch/rewrite/live-relay
+// parameter, so handleShare can reuse the exact same fetch/rewrite/live-relay
 // logic while writing nested playlist URIs as /share/<token> links instead of
 // this feed's own /stream ones.
 func (s *feedService) serveWith(reqCtx context.Context, w http.ResponseWriter, reqHeader http.Header, target *url.URL, baseURL string, writeURI uriWriter) {
@@ -895,16 +888,11 @@ func (s *feedService) streamWithReconnect(ctx context.Context, w http.ResponseWr
 		currentBody = nil
 		s.metrics.streamReconnects.Inc()
 
-		if len(lastChunk) > 0 {
-			if _, werr := w.Write(lastChunk); werr != nil {
-				return werr
-			}
-			if ferr := http.NewResponseController(w).Flush(); ferr != nil && !errors.Is(ferr, http.ErrNotSupported) {
-				return ferr
-			}
+		if _, werr := bufferedCopy(w, bytes.NewReader(lastChunk), nil); werr != nil {
+			return werr
 		}
 
-		wait = sleepWithBackoff(wait)
+		wait = sleepWithBackoff(ctx, wait)
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}

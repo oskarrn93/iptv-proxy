@@ -27,6 +27,7 @@ type View struct {
 type resolvedView struct {
 	View
 	Matcher *curation.Matcher
+	cache   *viewPlaylistCache
 }
 
 // viewNamePattern keeps names usable as a URL path segment, which the admin
@@ -43,8 +44,7 @@ var (
 // behind a lock rather than on Proxy.feeds.
 type viewStore struct {
 	path string
-	// feeds is the set of feed names and credentials a view must not collide
-	// with; fixed for the process lifetime.
+	// The feed names and usernames views are validated against; fixed for the process lifetime.
 	feedNames     map[string]struct{}
 	feedUsernames map[string]struct{}
 
@@ -126,7 +126,7 @@ func (s *viewStore) resolve(v View, others []resolvedView) (resolvedView, error)
 	if err != nil {
 		return invalid("%v", err)
 	}
-	return resolvedView{View: v, Matcher: m}, nil
+	return resolvedView{View: v, Matcher: m, cache: &viewPlaylistCache{}}, nil
 }
 
 // List returns every view in creation order.
@@ -182,15 +182,12 @@ func (s *viewStore) Delete(name string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	next := make([]resolvedView, 0, len(s.views))
-	for _, e := range s.views {
-		if e.Name != name {
-			next = append(next, e)
-		}
-	}
-	if len(next) == len(s.views) {
+	i := slices.IndexFunc(s.views, func(e resolvedView) bool { return e.Name == name })
+	if i < 0 {
 		return errViewNotFound
 	}
+	// Cloned because Match hands out pointers into s.views.
+	next := slices.Delete(slices.Clone(s.views), i, i+1)
 	if err := s.persist(next); err != nil {
 		return err
 	}

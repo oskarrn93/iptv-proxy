@@ -64,6 +64,9 @@ func linkParts(line string) (prefix, rest string, ok bool) {
 // after the prefix, the feed's credentials are swapped wherever
 // writeStreamURI put them: whole path segments of the rest and query values.
 func swapLinkCredentials(line string, from, to Credentials) string {
+	if !strings.Contains(line, baseURLPlaceholder) {
+		return line
+	}
 	swap := credentialSwap{from: from, to: to}
 	var out strings.Builder
 	for {
@@ -152,47 +155,28 @@ func buildViewPlaylist(body string, m *curation.Matcher, feed, view Credentials)
 	return &viewPlaylist{body: strings.Clone(out.String()), channels: allowed}
 }
 
-// viewPlaylists memoizes buildViewPlaylist per view. The cached feed playlist
-// is replaced only every playlistCacheTTL, so rebuilding on every poll or
-// stream request would repeat a pass over tens of thousands of lines for
-// nothing.
-type viewPlaylists struct {
+// viewPlaylistCache memoizes buildViewPlaylist for one resolvedView. The
+// cached feed playlist is replaced only every playlistCacheTTL, so rebuilding
+// on every poll or stream request would repeat a pass over tens of thousands
+// of lines for nothing. Editing or deleting a view discards its resolvedView,
+// and this with it.
+type viewPlaylistCache struct {
 	mu    sync.Mutex
-	items map[string]*viewPlaylistEntry
+	body  string
+	value *viewPlaylist
 }
 
-// viewPlaylistEntry has its own lock so one view's rebuild doesn't stall
-// every other view's requests behind the map lock.
-type viewPlaylistEntry struct {
-	mu sync.Mutex
-	// A new feed playlist, edited rules or new credentials invalidate the
-	// entry. Comparing body costs a pointer check while the feed cache still
-	// serves the same string.
-	body    string
-	matcher *curation.Matcher
-	creds   Credentials
-	value   *viewPlaylist
-}
-
-func (c *viewPlaylists) get(v *resolvedView, feed *feedService, body string) *viewPlaylist {
+func (v *resolvedView) playlist(feed *feedService, body string) *viewPlaylist {
+	c := v.cache
 	c.mu.Lock()
-	if c.items == nil {
-		c.items = map[string]*viewPlaylistEntry{}
+	defer c.mu.Unlock()
+	if c.value == nil || c.body != body {
+		c.value = buildViewPlaylist(body, v.Matcher, feed.creds, v.Credentials)
 	}
-	e := c.items[v.Name]
-	if e == nil {
-		e = &viewPlaylistEntry{}
-		c.items[v.Name] = e
-	}
-	c.mu.Unlock()
-
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	if e.value == nil || e.matcher != v.Matcher || e.creds != v.Credentials || e.body != body {
-		e.value = buildViewPlaylist(body, v.Matcher, feed.creds, v.Credentials)
-		e.body, e.matcher, e.creds = body, v.Matcher, v.Credentials
-	}
-	return e.value
+	// Kept even when unchanged: comparing the same string again is a pointer
+	// check, while a refetched copy of it is compared byte by byte.
+	c.body = body
+	return c.value
 }
 
 // serveViewPlaylist serves the view's filtered copy of the feed's cached
@@ -203,7 +187,7 @@ func (p *Proxy) serveViewPlaylist(ctx context.Context, w http.ResponseWriter, he
 		writeUpstreamError(w, err)
 		return
 	}
-	vp := p.viewPlaylists.get(v, f, result.body)
+	vp := v.playlist(f, result.body)
 	writePlaylistResponse(w, playlistFetchResult{body: vp.body, status: result.status}, baseURL)
 }
 
@@ -219,7 +203,7 @@ func (p *Proxy) viewMayStream(r *http.Request, f *feedService, v *resolvedView, 
 		// during an upstream outage.
 		return false
 	}
-	vp := p.viewPlaylists.get(v, f, result.body)
+	vp := v.playlist(f, result.body)
 	key, isChannel := streamKey(prefix, r.PathValue("rest"))
 	if allowed, listed := vp.channels[key]; listed {
 		return allowed

@@ -1,5 +1,5 @@
 // server.js is a minimal stand-in for the real iptv-proxy admin server
-// (admin.go's handleAdminPage/handleAdminHTMX/handleAdminJSONEnc/
+// (admin.go's handleAdminPage/handleAdminStatic/
 // handleAdminFeeds/handleAdminChannels/handleListShares), used only so
 // Playwright can drive the REAL admin.html (../admin.html — the file
 // admin.go go:embeds and serves byte-for-byte) over real HTTP in a real

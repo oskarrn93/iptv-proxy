@@ -28,7 +28,7 @@ const xtreamAPIPath = "/player_api.php"
 // link does, applied to a query string alone since player_api.php never
 // receives a path beyond the endpoint itself.
 func (s *feedService) xtreamAPITarget(rawQuery string) *url.URL {
-	_, query := s.restoreCredentials.apply("", rawQuery)
+	_, query := s.restoreCredentials().apply("", rawQuery)
 	// A client that authenticated with Basic Auth has no credentials in its
 	// query for the swap to restore, and the upstream only reads them there.
 	values, _ := url.ParseQuery(query)
@@ -139,15 +139,7 @@ func (s *feedService) rewriteXtreamAPIBody(ctx context.Context, body []byte, bas
 		}
 	}
 
-	rewritten, err := json.Marshal(s.rewriteXtreamValue(parsed, baseURL))
-	if err != nil {
-		loggerFromContext(ctx, s.logger).ErrorContext(ctx, "xtream api response re-encode failed, passing through unrewritten", "error", err)
-		if filter != nil {
-			return nil, err
-		}
-		return body, nil
-	}
-	return rewritten, nil
+	return json.Marshal(s.rewriteXtreamValue(parsed, baseURL))
 }
 
 // rewriteXtreamValue walks a decoded player_api.php JSON value (object,
@@ -201,10 +193,10 @@ func (s *feedService) rewriteXtreamValue(v interface{}, baseURL string) interfac
 // path relies on — rather than comparing fields by hand.
 func (s *feedService) rewriteUserInfo(m map[string]interface{}) {
 	if u, ok := m["username"].(string); ok {
-		m["username"] = s.hideCredentials.value(u)
+		m["username"] = s.hideCredentials().value(u)
 	}
 	if p, ok := m["password"].(string); ok {
-		m["password"] = s.hideCredentials.value(p)
+		m["password"] = s.hideCredentials().value(p)
 	}
 }
 

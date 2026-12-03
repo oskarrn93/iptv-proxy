@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"embed"
 	"html/template"
+	"iter"
 	"mime"
 	"net/http"
 	"path"
@@ -106,10 +107,9 @@ func (p *Proxy) handleAdminChannels(w http.ResponseWriter, r *http.Request) {
 	}
 
 	baseURL := requestBaseURL(r)
-	entries := parseChannelEntries(result.body)
-	options := make([]adminOption, 0, len(entries))
-	for _, ch := range entries {
-		options = append(options, adminOption{Value: applyBaseURL(ch.URL, baseURL), Label: ch.Name})
+	var options []adminOption
+	for extinf, uri := range playlistEntries(result.body) {
+		options = append(options, adminOption{Value: applyBaseURL(uri, baseURL), Label: curation.DisplayName(extinf)})
 	}
 	renderAdminFragment(w, "options", options)
 }
@@ -145,36 +145,24 @@ type adminShareRow struct {
 	URL     string
 }
 
-// channelEntry is one parsed #EXTINF/URI pair from a feed's own rewritten
-// playlist.
-type channelEntry struct {
-	Name string
-	URL  string
-}
-
-// parseChannelEntries pulls channel name + URL pairs out of an already
-// rewritten playlist body, the same #EXTINF/URI pairing any IPTV client
-// reads — feedService.rewritePlaylist changes a URI's host/credentials, never
-// which #EXTINF it follows.
-func parseChannelEntries(body string) []channelEntry {
-	var entries []channelEntry
-
-	pendingName := ""
-	havePending := false
-	for raw := range strings.Lines(body) {
-		line := strings.TrimSpace(raw)
-		switch {
-		case strings.HasPrefix(line, "#EXTINF"):
-			pendingName = curation.DisplayName(line)
-			havePending = true
-		case line == "" || strings.HasPrefix(line, "#"):
-			continue
-		default:
-			if havePending {
-				entries = append(entries, channelEntry{Name: pendingName, URL: line})
-				havePending = false
+// playlistEntries yields each #EXTINF line of a feed's rewritten playlist
+// with the URI line it describes — rewritePlaylist changes a URI's
+// host/credentials, never which #EXTINF it follows.
+func playlistEntries(body string) iter.Seq2[string, string] {
+	return func(yield func(extinf, uri string) bool) {
+		extinf := ""
+		for raw := range strings.Lines(body) {
+			line := strings.TrimSpace(raw)
+			switch {
+			case strings.HasPrefix(line, "#EXTINF"):
+				extinf = line
+			case line == "" || strings.HasPrefix(line, "#"):
+			case extinf != "":
+				if !yield(extinf, line) {
+					return
+				}
+				extinf = ""
 			}
 		}
 	}
-	return entries
 }

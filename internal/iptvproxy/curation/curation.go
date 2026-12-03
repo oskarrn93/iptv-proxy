@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"path"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -32,12 +33,18 @@ func (e Entry) Key() string {
 }
 
 var (
-	attrPattern = func(attr string) *regexp.Regexp {
-		return regexp.MustCompile(`(?i)` + attr + `="([^"]*)"`)
-	}
-	groupTitlePattern = attrPattern("group-title")
-	tvgIDPattern      = attrPattern("tvg-id")
+	groupTitlePattern = regexp.MustCompile(`(?i)group-title="([^"]*)"`)
+	tvgIDPattern      = regexp.MustCompile(`(?i)tvg-id="([^"]*)"`)
 )
+
+// GroupTitle returns a #EXTINF line's group-title attribute.
+func GroupTitle(extinf string) (string, bool) {
+	m := groupTitlePattern.FindStringSubmatch(extinf)
+	if m == nil {
+		return "", false
+	}
+	return m[1], true
+}
 
 // DisplayName returns the channel name from a #EXTINF line: the text after its
 // last comma, per the M3U EXTINF format (duration,title — any tvg-* attributes
@@ -52,9 +59,7 @@ func DisplayName(extinf string) string {
 // ParseEntry builds an Entry from a #EXTINF line and the URI line after it.
 func ParseEntry(extinf, uri string) Entry {
 	e := Entry{Name: DisplayName(extinf)}
-	if m := groupTitlePattern.FindStringSubmatch(extinf); m != nil {
-		e.Group = m[1]
-	}
+	e.Group, _ = GroupTitle(extinf)
 	if m := tvgIDPattern.FindStringSubmatch(extinf); m != nil {
 		e.TvgID = m[1]
 	}
@@ -101,14 +106,8 @@ type Matcher struct {
 // UsesGroup reports whether any pattern looks at the group, so a caller that
 // has to look group names up can skip the lookup when no rule needs it.
 func (m *Matcher) UsesGroup() bool {
-	for _, ps := range [][]compiledPattern{m.include, m.exclude} {
-		for _, p := range ps {
-			if p.field == FieldGroup {
-				return true
-			}
-		}
-	}
-	return false
+	isGroup := func(p compiledPattern) bool { return p.field == FieldGroup }
+	return slices.ContainsFunc(m.include, isGroup) || slices.ContainsFunc(m.exclude, isGroup)
 }
 
 func compile(ps []Pattern) ([]compiledPattern, error) {
@@ -161,23 +160,21 @@ func (c compiledPattern) matches(e Entry) bool {
 }
 
 func anyMatch(ps []compiledPattern, e Entry) bool {
-	for _, p := range ps {
-		if p.matches(e) {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(ps, func(p compiledPattern) bool { return p.matches(e) })
 }
 
 // Allow applies, in order: blocked, pinned, exclude, include. With no include
 // patterns everything not otherwise excluded is allowed.
 func (m *Matcher) Allow(e Entry) bool {
-	key := e.Key()
-	if _, ok := m.blocked[key]; ok {
-		return false
-	}
-	if _, ok := m.pinned[key]; ok {
-		return true
+	// Key allocates, and most rule sets pin and block nothing.
+	if len(m.pinned) > 0 || len(m.blocked) > 0 {
+		key := e.Key()
+		if _, ok := m.blocked[key]; ok {
+			return false
+		}
+		if _, ok := m.pinned[key]; ok {
+			return true
+		}
 	}
 	if anyMatch(m.exclude, e) {
 		return false
@@ -188,6 +185,9 @@ func (m *Matcher) Allow(e Entry) bool {
 // Orphans returns pinned and blocked keys that no entry in the current
 // playlist carries any more, so the UI can flag rules the upstream outgrew.
 func (m *Matcher) Orphans(entries []Entry) []string {
+	if len(m.pinned) == 0 && len(m.blocked) == 0 {
+		return nil
+	}
 	seen := make(map[string]struct{}, len(entries))
 	for _, e := range entries {
 		seen[e.Key()] = struct{}{}
