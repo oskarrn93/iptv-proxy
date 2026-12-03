@@ -99,6 +99,8 @@ func (p *Proxy) Mux() *http.ServeMux {
 	mux.HandleFunc("/playlist.m3u8", p.withRequestLogger(p.handlePlaylist))
 	mux.HandleFunc("/", p.withRequestLogger(p.handlePlaylist))
 	mux.HandleFunc("/epg", p.withRequestLogger(p.handleEPG))
+	// Where Xtream apps look for the guide.
+	mux.HandleFunc("/xmltv.php", p.withRequestLogger(p.handleEPG))
 	mux.HandleFunc("/player_api.php", p.withRequestLogger(p.handleXtreamAPI))
 	mux.HandleFunc("/panel_api.php", p.withRequestLogger(p.handleXtreamAPI))
 	mux.HandleFunc("/share/{token}", p.withRequestLogger(p.handleShare))
