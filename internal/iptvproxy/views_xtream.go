@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -15,7 +14,9 @@ import (
 // forView returns s speaking as one of its views: links and logins it writes
 // carry the view's credentials, and the view's credentials in a request are
 // swapped for the upstream's. Everything else, the upstream and the metrics
-// included, is shared with the feed.
+// included, is shared with the feed. That includes playlistCache, so never
+// call getPlaylist on the copy: it could cache links carrying the view's
+// credentials for the whole feed.
 func (s *feedService) forView(c Credentials) *feedService {
 	vs := *s
 	vs.creds = c
@@ -108,12 +109,9 @@ func (s *feedService) fetchXtreamList(ctx context.Context, header http.Header, r
 	query, _ := url.ParseQuery(rawQuery)
 	query.Set("action", action)
 	query.Del("category_id")
-	status, body, pfErr := s.fetchXtreamAPI(ctx, header, query.Encode())
+	_, body, pfErr := s.fetchXtreamAPI(ctx, header, query.Encode())
 	if pfErr != nil {
 		return nil, pfErr
-	}
-	if status >= 400 {
-		return nil, fmt.Errorf("upstream returned %d for %s", status, action)
 	}
 	var parsed interface{}
 	if err := json.Unmarshal(body, &parsed); err != nil {
