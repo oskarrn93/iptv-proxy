@@ -55,6 +55,7 @@
   <input id="view-q" name="q" placeholder="filter the list below by name" />
   <div
     id="preview"
+    hx-target="this"
     hx-post="/admin/views/preview"
     hx-include="#view-form"
     hx-trigger="load, input from:#view-form delay:400ms, rules-changed from:body"

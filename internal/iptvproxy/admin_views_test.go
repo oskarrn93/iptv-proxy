@@ -137,3 +137,13 @@ func TestAdminViews_RoutesAreAdminOnlyAndNeedViewsFile(t *testing.T) {
 	disabled.requireViews(disabled.handleAdminViewList)(rec, httptest.NewRequest(http.MethodGet, "/admin/views/list", nil))
 	assert.Equal(t, http.StatusNotFound, rec.Code)
 }
+
+// #preview sits inside a form targeting #status, and htmx attributes are
+// inherited, so it has to name its own target.
+func TestAdminViews_EditorPreviewTargetsItself(t *testing.T) {
+	p, _ := newViewProxy(t, curation.Rules{})
+	rec := httptest.NewRecorder()
+	p.handleAdminViewEditor(rec, httptest.NewRequest(http.MethodGet, "/admin/views/editor", nil))
+
+	assert.Regexp(t, `id="preview"\s+hx-target="this"`, rec.Body.String())
+}
