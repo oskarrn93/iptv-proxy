@@ -92,3 +92,28 @@ type blockingReader struct{}
 func (r *blockingReader) Read([]byte) (int, error) {
 	select {}
 }
+
+type tinyReader struct{ remaining int }
+
+func (r *tinyReader) Read(p []byte) (int, error) {
+	if r.remaining == 0 {
+		return 0, io.EOF
+	}
+	r.remaining--
+	p[0] = 'x'
+	return 1, nil
+}
+
+// Capacity is a byte count, so a flood of tiny reads must all be taken from
+// upstream without waiting for the delay to pass.
+func TestDelayedReader_SmallReadsDoNotFillTheBuffer(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	dr := newDelayedReader(ctx, &tinyReader{remaining: 20000}, time.Hour)
+
+	assert.Eventually(t, func() bool {
+		dr.mu.Lock()
+		defer dr.mu.Unlock()
+		return dr.queued == 20000
+	}, 5*time.Second, 10*time.Millisecond)
+}
