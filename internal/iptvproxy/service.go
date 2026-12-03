@@ -709,12 +709,18 @@ func (s *feedService) servePlaylist(reqCtx context.Context, w http.ResponseWrite
 // page's channel listing (see admin.go) can read the very same rewritten
 // playlist a client sees, instead of talking to the upstream a second way.
 func (s *feedService) getPlaylist(reqCtx context.Context, reqHeader http.Header) (playlistFetchResult, error) {
+	return s.getPlaylistLogged(reqCtx, reqHeader, slog.LevelInfo)
+}
+
+// getPlaylistLogged is getPlaylist for a caller that reads the playlist often
+// enough to want its log line at another level.
+func (s *feedService) getPlaylistLogged(reqCtx context.Context, reqHeader http.Header, level slog.Level) (playlistFetchResult, error) {
 	logger := loggerFromContext(reqCtx, s.logger)
 
 	result, cached, shared, err := s.playlistCache.getOrFetch(func() (playlistFetchResult, error) {
 		return s.fetchPlaylist(reqHeader)
 	})
-	logger.InfoContext(reqCtx, "playlist fetch", "cached", cached, "coalesced", shared)
+	logger.Log(reqCtx, level, "playlist fetch", "cached", cached, "coalesced", shared)
 	return result, err
 }
 

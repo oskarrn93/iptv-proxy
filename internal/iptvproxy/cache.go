@@ -7,6 +7,11 @@ import (
 	"golang.org/x/sync/singleflight"
 )
 
+// refreshBackoff is how long the stale value is served after a failed refresh
+// before upstream is tried again. Without it every request during an outage
+// waits out its own fetch, up to the feed's timeout, to get that same value.
+const refreshBackoff = time.Minute
+
 // singleflightCache holds one upstream fetch result behind a TTL cache and a
 // singleflight.Group, coalescing concurrent callers who miss the cache onto a
 // single fetch. It backs both the playlist and EPG routes (see
@@ -21,12 +26,13 @@ type singleflightCache[T any] struct {
 
 	group singleflight.Group
 
-	// mu guards value/cachedAt. Reads and writes happen outside group's own
-	// critical section (a cache hit skips group.Do entirely), so they need
-	// their own lock rather than riding on singleflight's.
+	// mu guards value/cachedAt/failedAt. Reads and writes happen outside
+	// group's own critical section (a cache hit skips group.Do entirely), so
+	// they need their own lock rather than riding on singleflight's.
 	mu       sync.Mutex
 	value    T
 	cachedAt time.Time
+	failedAt time.Time
 }
 
 // newSingleflightCache builds a cache that serves a fetched value for ttl
@@ -36,13 +42,15 @@ func newSingleflightCache[T any](ttl time.Duration) *singleflightCache[T] {
 	return &singleflightCache[T]{ttl: ttl}
 }
 
-// get returns the cached value if one has been stored and is still within
-// ttl. A zero cachedAt means nothing has been cached yet, so no separate
-// "is set" flag is needed.
+// get returns the cached value if one has been stored and is either still
+// within ttl or too recently failed to refresh (see refreshBackoff). A zero
+// cachedAt means nothing has been cached yet, so no separate "is set" flag is
+// needed.
 func (c *singleflightCache[T]) get() (T, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.cachedAt.IsZero() || time.Since(c.cachedAt) > c.ttl {
+	expired := time.Since(c.cachedAt) > c.ttl && time.Since(c.failedAt) > refreshBackoff
+	if c.cachedAt.IsZero() || expired {
 		var zero T
 		return zero, false
 	}
@@ -55,6 +63,7 @@ func (c *singleflightCache[T]) store(v T) {
 	defer c.mu.Unlock()
 	c.value = v
 	c.cachedAt = time.Now()
+	c.failedAt = time.Time{}
 }
 
 // lastStored returns the most recently stored value regardless of age.
@@ -64,9 +73,17 @@ func (c *singleflightCache[T]) lastStored() (T, bool) {
 	return c.value, !c.cachedAt.IsZero()
 }
 
+// refreshFailed starts the backoff (see refreshBackoff).
+func (c *singleflightCache[T]) refreshFailed() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.failedAt = time.Now()
+}
+
 // getOrFetch returns the cached value, or runs fn on a miss and caches its
 // result. If fn fails it falls back to the last stored value however old, so
-// an upstream outage doesn't take down a feed that was serving fine. Storing
+// an upstream outage doesn't take down a feed that was serving fine; with
+// nothing stored, the error is returned and the next call tries again. Storing
 // inside the flight closes the window where a request landing just after the
 // flight ended would refetch before the result was stored.
 // cached reports a cache hit; shared reports that this call rode along on
@@ -81,6 +98,7 @@ func (c *singleflightCache[T]) getOrFetch(fn func() (T, error)) (result T, cache
 			c.store(v)
 			return v, nil
 		}
+		c.refreshFailed()
 		if stale, ok := c.lastStored(); ok {
 			return stale, nil
 		}

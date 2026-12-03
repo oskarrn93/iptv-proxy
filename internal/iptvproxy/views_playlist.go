@@ -2,6 +2,7 @@ package iptvproxy
 
 import (
 	"context"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"path"
@@ -197,7 +198,8 @@ func (p *Proxy) serveViewPlaylist(ctx context.Context, w http.ResponseWriter, he
 // aren't live channel forms (HLS segments, sub-playlists) pass: they belong to
 // a channel the view already reached.
 func (p *Proxy) viewMayStream(r *http.Request, f *feedService, v *resolvedView, prefix string) bool {
-	result, err := f.getPlaylist(r.Context(), r.Header)
+	// Debug: this runs for every stream and segment request a view makes.
+	result, err := f.getPlaylistLogged(r.Context(), r.Header, slog.LevelDebug)
 	if err != nil {
 		// Can't tell what is excluded; fail closed rather than open a gap
 		// during an upstream outage.
