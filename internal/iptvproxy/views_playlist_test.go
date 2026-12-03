@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -74,8 +75,11 @@ func TestView_PlaylistFiltersAndRewritesCredentials(t *testing.T) {
 	assert.NotContains(t, body, "101.ts", "an excluded entry's link goes with it")
 	assert.Contains(t, body, "/live/viewer/vpw/102.ts")
 
+	// The sealed origin is ciphertext that differs per run (the fake upstream's
+	// port keys it) and can spell a short credential by chance.
+	visible := regexp.MustCompile(originParam+`=[A-Za-z0-9_-]+`).ReplaceAllString(body, originParam)
 	for _, leak := range []string{"alice", "secret", "u1", "p1", "up.example", "\x00"} {
-		assert.NotContains(t, body, leak)
+		assert.NotContains(t, visible, leak)
 	}
 }
 
