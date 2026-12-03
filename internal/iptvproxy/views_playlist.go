@@ -192,11 +192,22 @@ func (p *Proxy) serveViewPlaylist(ctx context.Context, w http.ResponseWriter, he
 	writePlaylistResponse(w, playlistFetchResult{body: vp.body, status: result.status}, baseURL)
 }
 
+// plainPath reports whether rest has no segment an upstream might normalize
+// away, turning an unrecognized spelling back into a channel link.
+func plainPath(rest string) bool {
+	for segment := range strings.SplitSeq(rest, "/") {
+		if segment == "" || segment == "." || segment == ".." || strings.Contains(segment, `\`) {
+			return false
+		}
+	}
+	return true
+}
+
 // viewMayStream reports whether the view may play the stream link r asks for.
 // A live channel the view's rules exclude, or the playlist doesn't list, is
-// refused, so guessing or remembering its URL gets a view nowhere. Links that
-// aren't live channel forms (HLS segments, sub-playlists) pass: they belong to
-// a channel the view already reached.
+// refused, so guessing or remembering its URL gets a view nowhere, as is any
+// unlisted shape under a live prefix. Other links (HLS segments,
+// sub-playlists) pass: they belong to a channel the view already reached.
 func (p *Proxy) viewMayStream(r *http.Request, f *feedService, v *resolvedView, prefix string) bool {
 	// Debug: this runs for every stream and segment request a view makes.
 	result, err := f.getPlaylistLogged(r.Context(), r.Header, slog.LevelDebug)
@@ -212,5 +223,6 @@ func (p *Proxy) viewMayStream(r *http.Request, f *feedService, v *resolvedView, 
 	}
 	// A live channel the playlist doesn't list (say, one the feed's
 	// exclude_group_prefixes dropped) isn't one the view's rules ever allowed.
-	return !isChannel
+	livePrefix := prefix == "live" || prefix == bareCredsStreamPrefix || prefix == "timeshift"
+	return !isChannel && !livePrefix && plainPath(r.PathValue("rest"))
 }

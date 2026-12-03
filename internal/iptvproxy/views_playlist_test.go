@@ -156,3 +156,20 @@ func TestView_NestedPlaylistLinksCarryTheViewsCredentials(t *testing.T) {
 		assert.NotContains(t, rec.Body.String(), leak)
 	}
 }
+
+func TestView_StreamRejectsRespelledChannelLinks(t *testing.T) {
+	p, _ := newViewProxy(t, curation.Rules{Exclude: []curation.Pattern{{Field: curation.FieldName, Regex: "ESPN"}}})
+
+	for _, target := range []string{
+		"/live/viewer/vpw/103.ts",
+		"/live/viewer/vpw/103.ts/",
+		"/live/viewer/vpw/%2F103.ts",
+		"/live/viewer/vpw/x%2F..%2F103.ts",
+		"/live/viewer/vpw/103.ts%2Fx",
+		"/hls/viewer/vpw/x%2F..%2F..%2Flive%2F103.ts",
+		"/hls/viewer/vpw/a%5C103.ts",
+	} {
+		assert.Equal(t, http.StatusNotFound, get(p, target).Code, target)
+	}
+	assert.Equal(t, http.StatusOK, get(p, "/hls/viewer/vpw/token/seg1.ts").Code)
+}
