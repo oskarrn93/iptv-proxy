@@ -10,7 +10,7 @@ import (
 )
 
 func TestSingleflightCache_BacksOffAfterFailedRefresh(t *testing.T) {
-	c := newSingleflightCache[int](time.Hour)
+	c := newSingleflightCache[int](time.Hour, time.Hour)
 	c.store(1)
 	c.backdate(2 * time.Hour)
 	calls := 0
@@ -30,7 +30,7 @@ func TestSingleflightCache_BacksOffAfterFailedRefresh(t *testing.T) {
 }
 
 func TestSingleflightCache_NoBackoffWithoutStaleValue(t *testing.T) {
-	c := newSingleflightCache[int](time.Hour)
+	c := newSingleflightCache[int](time.Hour, time.Hour)
 	calls := 0
 	failing := func() (int, error) { calls++; return 0, errors.New("upstream down") }
 
@@ -39,4 +39,30 @@ func TestSingleflightCache_NoBackoffWithoutStaleValue(t *testing.T) {
 		require.Error(t, err)
 	}
 	assert.Equal(t, 2, calls)
+}
+
+func TestSingleflightCache_ServesStaleWhileSlowRefreshRuns(t *testing.T) {
+	c := newSingleflightCache[int](time.Hour, 10*time.Millisecond)
+	c.store(1)
+	c.backdate(2 * time.Hour)
+
+	release := make(chan struct{})
+	fetch := func() (int, error) {
+		<-release
+		return 2, nil
+	}
+
+	v, cached, _, err := c.getOrFetch(fetch)
+	require.NoError(t, err)
+	assert.Equal(t, 1, v)
+	assert.True(t, cached)
+
+	_, ok := c.get()
+	assert.True(t, ok, "later callers shouldn't wait on the same fetch")
+
+	close(release)
+	assert.Eventually(t, func() bool {
+		v, _ := c.lastStored()
+		return v == 2
+	}, time.Second, time.Millisecond)
 }

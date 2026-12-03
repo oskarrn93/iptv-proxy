@@ -212,8 +212,8 @@ func newFeedService(cfg FeedConfig, repo *upstreamRepository, logger *slog.Logge
 		repo:                 repo,
 		logger:               logger,
 		metrics:              metrics,
-		playlistCache:        newSingleflightCache[playlistFetchResult](playlistCacheTTL),
-		epgCache:             newSingleflightCache[epgFetchResult](epgCacheTTL),
+		playlistCache:        newSingleflightCache[playlistFetchResult](playlistCacheTTL, cfg.Timeout),
+		epgCache:             newSingleflightCache[epgFetchResult](epgCacheTTL, cfg.Timeout),
 		clientBufferDelay:    clientBufferDelay,
 		liveTargets:          newLiveTargetTracker(),
 	}, nil

@@ -23,6 +23,9 @@ const refreshBackoff = time.Minute
 // derived per-request.
 type singleflightCache[T any] struct {
 	ttl time.Duration
+	// staleWait is how long a caller waits for a refresh before taking the
+	// stale value instead.
+	staleWait time.Duration
 
 	group singleflight.Group
 
@@ -38,8 +41,8 @@ type singleflightCache[T any] struct {
 // newSingleflightCache builds a cache that serves a fetched value for ttl
 // before the next request triggers a fresh fetch, coalescing concurrent
 // misses via singleflight.
-func newSingleflightCache[T any](ttl time.Duration) *singleflightCache[T] {
-	return &singleflightCache[T]{ttl: ttl}
+func newSingleflightCache[T any](ttl, staleWait time.Duration) *singleflightCache[T] {
+	return &singleflightCache[T]{ttl: ttl, staleWait: staleWait}
 }
 
 // get returns the cached value if one has been stored and is either still
@@ -83,16 +86,18 @@ func (c *singleflightCache[T]) refreshFailed() {
 // getOrFetch returns the cached value, or runs fn on a miss and caches its
 // result. If fn fails it falls back to the last stored value however old, so
 // an upstream outage doesn't take down a feed that was serving fine; with
-// nothing stored, the error is returned and the next call tries again. Storing
+// nothing stored, the error is returned and the next call tries again. A fetch
+// still running after staleWait also yields the stale value, and carries on in
+// the background; only a caller with nothing stored waits it out. Storing
 // inside the flight closes the window where a request landing just after the
 // flight ended would refetch before the result was stored.
-// cached reports a cache hit; shared reports that this call rode along on
-// another in-flight fetch.
+// cached reports that the value came from the cache without waiting out a
+// fetch; shared reports that this call rode along on another in-flight fetch.
 func (c *singleflightCache[T]) getOrFetch(fn func() (T, error)) (result T, cached, shared bool, err error) {
 	if v, ok := c.get(); ok {
 		return v, true, false, nil
 	}
-	v, err, shared := c.group.Do("", func() (any, error) {
+	flight := c.group.DoChan("", func() (any, error) {
 		v, err := fn()
 		if err == nil {
 			c.store(v)
@@ -104,9 +109,23 @@ func (c *singleflightCache[T]) getOrFetch(fn func() (T, error)) (result T, cache
 		}
 		return v, err
 	})
-	if err != nil {
-		var zero T
-		return zero, false, shared, err
+
+	var giveUp <-chan time.Time
+	stale, hasStale := c.lastStored()
+	if hasStale {
+		giveUp = time.After(c.staleWait)
 	}
-	return v.(T), false, shared, nil
+
+	select {
+	case r := <-flight:
+		if r.Err != nil {
+			var zero T
+			return zero, false, r.Shared, r.Err
+		}
+		return r.Val.(T), false, r.Shared, nil
+	case <-giveUp:
+		// Later callers shouldn't each sit through the same slow fetch.
+		c.refreshFailed()
+		return stale, true, false, nil
+	}
 }
