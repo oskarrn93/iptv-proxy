@@ -849,3 +849,13 @@ http://upstream.example.com/live/u1/p1/1.ts
 	assert.NotContains(t, view, "alice")
 	assert.NotContains(t, view, "secret")
 }
+
+func TestRewritePlaylist_SameHostOtherPortUsesConfiguredOrigin(t *testing.T) {
+	s := newTestService(t, "http://upstream.example.com:8080/get.php?username=u1&password=p1")
+	srcURL, _ := url.Parse("http://upstream.example.com:8080/get.php")
+
+	out, err := rewriteBody(s, []byte("#EXTM3U\n#EXTINF:-1,A\nhttp://upstream.example.com:80/u1/p1/1\n"), srcURL)
+	require.NoError(t, err)
+	assert.NotContains(t, out, originParam)
+	assert.Equal(t, []string{"http://upstream.example.com:8080/u1/p1/1"}, resolveStreamLinks(t, s, out))
+}

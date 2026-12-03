@@ -10,7 +10,7 @@ import (
 )
 
 // originParam carries, on a stream link whose upstream URI is on another host
-// than the configured one (a CDN, a redirect target, a multi-host M3U), that
+// than the configured one (a CDN, a redirect target, a multi-host M3U), its
 // scheme://host sealed so only this proxy can have written it.
 const originParam = "proxy_origin"
 

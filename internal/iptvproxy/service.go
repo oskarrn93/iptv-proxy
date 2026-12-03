@@ -246,10 +246,11 @@ func (s *feedService) streamTarget(prefix, rest, rawQuery string) *url.URL {
 	return target
 }
 
-// onUpstreamOrigin reports whether u is on the configured upstream's own
-// scheme and host.
-func (s *feedService) onUpstreamOrigin(u *url.URL) bool {
-	return strings.EqualFold(u.Scheme, s.target.Scheme) && strings.EqualFold(u.Host, s.target.Host)
+// onUpstreamHost reports whether u names the configured upstream's host. Port
+// and scheme are deliberately ignored: providers list their own host on other
+// ports that are slower or dead, so such links use the configured origin.
+func (s *feedService) onUpstreamHost(u *url.URL) bool {
+	return strings.EqualFold(u.Hostname(), s.target.Hostname())
 }
 
 // epgTarget is this feed's upstream XMLTV guide URL: the same scheme/host as
@@ -401,7 +402,7 @@ func applyBaseURL(body, baseURL string) string {
 func (s *feedService) writeStreamURI(out *strings.Builder, resolved *url.URL) {
 	// The upstream's guide has its own route, which also keeps views, who are
 	// refused scripts under their stream links, able to load it.
-	if s.upstreamCreds != (Credentials{}) && resolved.Path == "/xmltv.php" && s.onUpstreamOrigin(resolved) {
+	if s.upstreamCreds != (Credentials{}) && resolved.Path == "/xmltv.php" && s.onUpstreamHost(resolved) {
 		query := url.Values{"username": {s.creds.Username}, "password": {s.creds.Password}}
 		out.WriteString(baseURLPlaceholder + epgLinkPrefix + query.Encode())
 		return
@@ -423,7 +424,7 @@ func (s *feedService) writeStreamURI(out *strings.Builder, resolved *url.URL) {
 		out.WriteString(query)
 		separator = '&'
 	}
-	if (resolved.Scheme == "http" || resolved.Scheme == "https") && !s.onUpstreamOrigin(resolved) {
+	if (resolved.Scheme == "http" || resolved.Scheme == "https") && !s.onUpstreamHost(resolved) {
 		out.WriteByte(separator)
 		out.WriteString(originParam + "=")
 		out.WriteString(s.origins.seal(resolved))

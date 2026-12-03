@@ -59,7 +59,7 @@ func (s *feedService) rewriteCommentURLs(line string, writeURI uriWriter) string
 // revealsUpstream reports whether u is on the upstream's host or carries one of
 // its credentials.
 func (s *feedService) revealsUpstream(u *url.URL) bool {
-	if strings.EqualFold(u.Hostname(), s.target.Hostname()) {
+	if s.onUpstreamHost(u) {
 		return true
 	}
 	values := strings.Split(u.Path, "/")
