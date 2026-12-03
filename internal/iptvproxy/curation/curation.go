@@ -50,19 +50,13 @@ func GroupTitle(extinf string) (string, bool) {
 // the comma that ends the duration and attributes. The name may contain commas
 // itself, and so may a quoted attribute value.
 func DisplayName(extinf string) string {
-	idx, quoted := -1, false
-scan:
-	for i := 0; i < len(extinf); i++ {
-		switch extinf[i] {
-		case '"':
+	quoted := false
+	idx := strings.IndexFunc(extinf, func(r rune) bool {
+		if r == '"' {
 			quoted = !quoted
-		case ',':
-			if !quoted {
-				idx = i
-				break scan
-			}
 		}
-	}
+		return r == ',' && !quoted
+	})
 	// An unbalanced quote hides every separator; take the last comma then.
 	if idx == -1 {
 		idx = strings.LastIndex(extinf, ",")

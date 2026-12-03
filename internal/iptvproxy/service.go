@@ -197,12 +197,14 @@ func newFeedService(cfg FeedConfig, repo *upstreamRepository, logger *slog.Logge
 		clientBufferDelay = &clientBuffer.Duration
 	}
 
+	playlistTimeout := max(cfg.Timeout, minPlaylistTimeout)
+
 	return &feedService{
 		name:                 cfg.Name,
 		target:               target,
 		timeout:              cfg.Timeout,
-		playlistTimeout:      max(cfg.Timeout, minPlaylistTimeout),
-		playlistRepo:         newUpstreamRepository(logger, max(cfg.Timeout, minPlaylistTimeout)),
+		playlistTimeout:      playlistTimeout,
+		playlistRepo:         newUpstreamRepository(logger, playlistTimeout),
 		excludeGroupPrefixes: lowercaseAll(cfg.ExcludeGroupPrefixes),
 		creds:                cfg.Credentials,
 		upstreamCreds:        upstreamCreds,
@@ -425,16 +427,15 @@ func (s *feedService) writeStreamURI(out *strings.Builder, resolved *url.URL) {
 	out.WriteString(s.creds.Password)
 	out.WriteByte('/')
 	out.WriteString(rest)
-	separator := byte('?')
-	if query != "" {
-		out.WriteByte(separator)
-		out.WriteString(query)
-		separator = '&'
-	}
 	if (resolved.Scheme == "http" || resolved.Scheme == "https") && !s.onUpstreamHost(resolved) {
-		out.WriteByte(separator)
-		out.WriteString(originParam + "=")
-		out.WriteString(s.origins.seal(resolved))
+		if query != "" {
+			query += "&"
+		}
+		query += originParam + "=" + s.origins.seal(resolved)
+	}
+	if query != "" {
+		out.WriteByte('?')
+		out.WriteString(query)
 	}
 }
 

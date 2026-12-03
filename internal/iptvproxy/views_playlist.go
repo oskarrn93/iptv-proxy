@@ -76,11 +76,11 @@ func swapLinkCredentials(line string, from, to Credentials) string {
 		if !found {
 			return out.String()
 		}
-		if query, isGuide := strings.CutPrefix("/"+after, epgLinkPrefix); isGuide {
-			end := linkEnd("?"+query) - 1
-			_, swapped := swap.apply("", query[:end])
-			out.WriteString(baseURLPlaceholder + epgLinkPrefix + swapped)
-			line = query[end:]
+		if strings.HasPrefix(after, epgLinkPrefix[1:]) {
+			end := linkEnd(after)
+			_, query := swap.apply("", after[len(epgLinkPrefix)-1:end])
+			out.WriteString(baseURLPlaceholder + epgLinkPrefix + query)
+			line = after[end:]
 			continue
 		}
 		out.WriteString(baseURLPlaceholder + "/")
@@ -155,7 +155,8 @@ func buildViewPlaylist(body string, m *curation.Matcher, feed, view Credentials)
 		case pending != nil:
 			ok := m.Allow(curation.ParseEntry(extinf, trimmed))
 			// Keyed as the view sees the link, which is how it comes back.
-			if prefix, rest, isLink := linkParts(swapLinkCredentials(trimmed, feed, view)); isLink {
+			swapped := swapLinkCredentials(line, feed, view)
+			if prefix, rest, isLink := linkParts(swapped); isLink {
 				if unescaped, err := url.PathUnescape(rest); err == nil {
 					rest = unescaped
 				}
@@ -166,7 +167,8 @@ func buildViewPlaylist(body string, m *curation.Matcher, feed, view Credentials)
 				for _, p := range pending {
 					writeLine(p)
 				}
-				writeLine(line)
+				out.WriteString(swapped)
+				out.WriteByte('\n')
 			}
 			pending = nil
 		default:
@@ -226,12 +228,7 @@ func plainPath(rest string) bool {
 
 // isScriptPath reports whether any segment of path names a PHP script.
 func isScriptPath(path string) bool {
-	for segment := range strings.SplitSeq(strings.ToLower(path), "/") {
-		if strings.HasSuffix(segment, ".php") {
-			return true
-		}
-	}
-	return false
+	return strings.Contains(strings.ToLower(path)+"/", ".php/")
 }
 
 // viewMayStream reports whether the view may fetch target, which builder
@@ -259,6 +256,6 @@ func (p *Proxy) viewMayStream(r *http.Request, f *feedService, v *resolvedView, 
 	}
 	// A live channel the playlist doesn't list (say, one the feed's
 	// exclude_group_prefixes dropped) isn't one the view's rules ever allowed.
-	livePrefix := prefix == "live" || prefix == bareCredsStreamPrefix || prefix == "timeshift"
+	livePrefix := classifySessionKind(prefix) == sessionKindLive || prefix == "timeshift"
 	return !isChannel && !livePrefix && plainPath(strings.TrimPrefix(target.Path, "/"))
 }
