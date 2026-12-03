@@ -20,9 +20,10 @@ import (
 // feed's upstream serves it — see Proxy.authenticate.
 type Config struct {
 	ListenAddr string `yaml:"listen_addr" validate:"required"`
-	// unique=Username names the Go field promoted from the embedded
-	// Credentials, which is what tells two feeds apart on the shared port.
-	Feeds []FeedConfig `yaml:"feeds" validate:"min=1,unique=Username,dive"`
+	// unique= names Go fields. Username (promoted from the embedded
+	// Credentials) is what tells two feeds apart on the shared port; Name
+	// labels metrics and is how views and the admin UI refer to a feed.
+	Feeds []FeedConfig `yaml:"feeds" validate:"min=1,unique=Username,unique=Name,dive"`
 	// ClientBuffer configures the live-TS smoothing delay applied across
 	// every feed (see ClientBufferConfig) — a proxy-wide setting rather than
 	// a per-feed one, since it's about the client's playback experience, not
@@ -180,7 +181,7 @@ func describeFieldError(fe validator.FieldError) string {
 	case "unique":
 		// fe.Param() is the tag's literal argument (a Go field name), not a
 		// yaml key, so it can't be reported directly.
-		return "duplicate username across feeds"
+		return fmt.Sprintf("duplicate %s across feeds", strings.ToLower(fe.Param()))
 	default:
 		return fmt.Sprintf("%s is invalid (failed %q)", fe.Field(), fe.Tag())
 	}

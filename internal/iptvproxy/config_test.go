@@ -223,3 +223,16 @@ feeds:
 		assert.ErrorContains(t, err, "password is required")
 	})
 }
+
+func TestLoadConfig_RejectsDuplicateFeedNames(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	require.NoError(t, os.WriteFile(path, []byte(`listen_addr: ":0"
+feeds:
+  - {name: a, upstream_url: "http://one.example", username: u1, password: p}
+  - {name: a, upstream_url: "http://two.example", username: u2, password: p}
+`), 0o600))
+
+	_, err := LoadConfig(path)
+
+	require.ErrorContains(t, err, "duplicate name across feeds")
+}
