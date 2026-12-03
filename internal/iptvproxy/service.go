@@ -886,14 +886,13 @@ func (s *feedService) streamWithReconnect(ctx context.Context, w http.ResponseWr
 			wait = retryDelay
 		}
 
-		attempts++
-		if attempts > maxReconnects {
+		if attempts >= maxReconnects {
 			return err
 		}
 		if err != nil {
-			logger.WarnContext(ctx, "raw TS disconnected, reconnecting", "attempt", attempts, "max_attempts", maxReconnects, "error", redactErr(err))
+			logger.WarnContext(ctx, "raw TS disconnected, reconnecting", "attempt", attempts+1, "max_attempts", maxReconnects, "error", redactErr(err))
 		} else {
-			logger.InfoContext(ctx, "raw TS upstream ended, reconnecting", "bytes_written", written, "attempt", attempts, "max_attempts", maxReconnects)
+			logger.InfoContext(ctx, "raw TS upstream ended, reconnecting", "bytes_written", written, "attempt", attempts+1, "max_attempts", maxReconnects)
 		}
 
 		currentBody.Close()
@@ -904,14 +903,22 @@ func (s *feedService) streamWithReconnect(ctx context.Context, w http.ResponseWr
 			return werr
 		}
 
-		wait = sleepWithBackoff(ctx, wait)
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-
-		resp, err := s.repo.fetchWithRetry(ctx, target.String(), reqHeader)
-		if err != nil {
-			return err
+		// A refused or reset connection is what an upstream that is briefly
+		// down looks like, so it uses up one attempt rather than the stream.
+		var resp *http.Response
+		for resp == nil {
+			attempts++
+			wait = sleepWithBackoff(ctx, wait)
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			var fetchErr error
+			if resp, fetchErr = s.repo.fetchWithRetry(ctx, target.String(), reqHeader); fetchErr != nil {
+				if attempts >= maxReconnects {
+					return fetchErr
+				}
+				logger.WarnContext(ctx, "raw TS reconnect failed", "attempt", attempts, "max_attempts", maxReconnects, "error", redactErr(fetchErr))
+			}
 		}
 		// Relaying an error page would feed it to the player as video, and its
 		// bytes would reset the reconnect budget above, retrying forever.

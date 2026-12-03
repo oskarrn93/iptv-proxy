@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -764,4 +765,28 @@ func TestServeWith_HeadOnLiveChannelReturnsWithoutRelaying(t *testing.T) {
 	s.serve(context.Background(), httptest.NewRecorder(), http.MethodHead, http.Header{}, target, "http://proxy")
 
 	assert.True(t, s.liveTargets.acquire(target.String()))
+}
+
+func TestStreamWithReconnect_RetriesAfterRefusedConnection(t *testing.T) {
+	var hits atomic.Int64
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		// Dropping the connection without a response is an error, not a status.
+		if hits.Add(1) == 1 {
+			conn, _, err := w.(http.Hijacker).Hijack()
+			require.NoError(t, err)
+			_ = conn.(*net.TCPConn).SetLinger(0)
+			_ = conn.Close()
+			return
+		}
+		http.Error(w, "done", http.StatusForbidden)
+	}))
+	defer upstream.Close()
+
+	s := newTestService(t, upstream.URL+"/get.php")
+	target, _ := url.Parse(upstream.URL + "/live/alice/secret/1.ts")
+
+	err := s.streamWithReconnect(context.Background(), httptest.NewRecorder(), http.Header{}, target, io.NopCloser(strings.NewReader("data")))
+
+	require.ErrorContains(t, err, "403")
+	assert.Equal(t, int64(2), hits.Load())
 }
