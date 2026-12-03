@@ -43,22 +43,21 @@ function createCombobox({ search, list, emptyText, onChoose }) {
   // Renders at most MAX_RENDERED options whose text matches q
   // (case-insensitive substring) into `list`, replacing whatever was
   // there. This is the only place that creates option DOM nodes.
+  function hintRow(text) {
+    const row = document.createElement("div");
+    row.className = "combo-option empty";
+    row.textContent = text;
+    return row;
+  }
+
   function render(q) {
     const query = q.toLowerCase();
-    const matches = query ? options.filter((o) => o.text.toLowerCase().includes(query)) : options;
+    const matches = query ? options.filter((o) => o.lower.includes(query)) : options;
     rendered = matches.slice(0, MAX_RENDERED);
 
     list.innerHTML = "";
-    if (options.length === 0) {
-      const empty = document.createElement("div");
-      empty.className = "combo-option empty";
-      empty.textContent = emptyText;
-      list.appendChild(empty);
-    } else if (rendered.length === 0) {
-      const empty = document.createElement("div");
-      empty.className = "combo-option empty";
-      empty.textContent = "no matches";
-      list.appendChild(empty);
+    if (rendered.length === 0) {
+      list.appendChild(hintRow(options.length === 0 ? emptyText : "no matches"));
     } else {
       const frag = document.createDocumentFragment();
       rendered.forEach((o) => {
@@ -70,10 +69,7 @@ function createCombobox({ search, list, emptyText, onChoose }) {
       });
       list.appendChild(frag);
       if (matches.length > rendered.length) {
-        const hint = document.createElement("div");
-        hint.className = "combo-option empty";
-        hint.textContent = `${matches.length - rendered.length} more — keep typing to narrow`;
-        list.appendChild(hint);
+        list.appendChild(hintRow(`${matches.length - rendered.length} more — keep typing to narrow`));
       }
     }
     setActive(0);
@@ -138,7 +134,8 @@ function createCombobox({ search, list, emptyText, onChoose }) {
   function setOptions(newOptions, autoSelectFirst) {
     search.value = "";
     activeIndex = -1;
-    options = newOptions;
+    // Lowercased once here, not for tens of thousands of entries per keystroke.
+    options = newOptions.map((o) => ({ ...o, lower: o.text.toLowerCase() }));
     render("");
     list.hidden = true;
     if (autoSelectFirst && options.length > 0) {
@@ -165,10 +162,11 @@ function createCombobox({ search, list, emptyText, onChoose }) {
 // initial empty-options state) and closures can't reference a const
 // declared later in the script.
 const channelInput = document.getElementById("channel");
+const channelList = document.getElementById("channel-list");
 const channelSearch = document.getElementById("channel-search");
 const channelCombo = createCombobox({
   search: channelSearch,
-  list: document.getElementById("channel-list"),
+  list: channelList,
   emptyText: "no channels — pick a feed",
   onChoose: (item) => {
     channelInput.value = item ? item.value : "";
@@ -195,8 +193,6 @@ feedSelect.addEventListener("htmx:afterSwap", () => {
   const opts = Array.from(feedSelect.options).map((opt) => ({ value: opt.value, text: opt.textContent }));
   feedCombo.setOptions(opts, true);
 });
-
-const channelList = document.getElementById("channel-list");
 
 // Shows a spinner + message directly in the dropdown, not just via
 // placeholder text — a placeholder is invisible whenever the search

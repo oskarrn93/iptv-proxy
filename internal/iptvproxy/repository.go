@@ -76,10 +76,7 @@ func isTransientError(err error) bool {
 	if errors.Is(err, context.Canceled) {
 		return false
 	}
-	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.EOF) {
-		return true
-	}
-	return false
+	return errors.Is(err, context.DeadlineExceeded) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.EOF)
 }
 
 func isRetryableStatus(status int) bool {
@@ -108,6 +105,6 @@ func (u *upstreamRepository) fetchWithRetry(ctx context.Context, rawURL string, 
 			resp.Body.Close()
 			logger.WarnContext(ctx, "upstream retryable response", "status", resp.StatusCode, "wait", wait)
 		}
-		wait = sleepWithBackoff(wait)
+		wait = sleepWithBackoff(ctx, wait)
 	}
 }

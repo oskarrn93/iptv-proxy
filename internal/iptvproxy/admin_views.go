@@ -231,17 +231,8 @@ type adminPreview struct {
 // evaluated against.
 func channelEntries(body string) []curation.Entry {
 	var entries []curation.Entry
-	extinf := ""
-	for raw := range strings.Lines(body) {
-		line := strings.TrimSpace(raw)
-		switch {
-		case strings.HasPrefix(line, "#EXTINF"):
-			extinf = line
-		case line == "" || strings.HasPrefix(line, "#"):
-		case extinf != "":
-			entries = append(entries, curation.ParseEntry(extinf, line))
-			extinf = ""
-		}
+	for extinf, uri := range playlistEntries(body) {
+		entries = append(entries, curation.ParseEntry(extinf, uri))
 	}
 	return entries
 }

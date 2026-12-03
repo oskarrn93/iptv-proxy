@@ -137,9 +137,7 @@ func (dr *delayedReader) Read(p []byte) (int, error) {
 		}
 		if chunk.err != nil {
 			dr.err = chunk.err
-			if len(chunk.data) == 0 {
-				return 0, dr.err
-			}
+			return 0, dr.err
 		}
 		dr.buf = chunk.data
 	}

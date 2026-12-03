@@ -106,9 +106,6 @@ h2 {
 .htmx-request .htmx-indicator {
   display: inline-flex;
 }
-.htmx-request.htmx-indicator {
-  display: inline-flex;
-}
 button[type="submit"] {
   display: inline-flex;
   align-items: center;

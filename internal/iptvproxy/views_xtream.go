@@ -18,10 +18,7 @@ import (
 // included, is shared with the feed.
 func (s *feedService) forView(c Credentials) *feedService {
 	vs := *s
-	hide := credentialSwap{from: s.upstreamCreds, to: c}
 	vs.creds = c
-	vs.hideCredentials = hide
-	vs.restoreCredentials = hide.reversed()
 	return &vs
 }
 
