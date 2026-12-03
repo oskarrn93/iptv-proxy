@@ -49,6 +49,11 @@ type feedService struct {
 	name    string
 	target  *url.URL
 	timeout time.Duration
+	// playlistTimeout and playlistRepo stand in for timeout and repo on the
+	// top-level playlist fetch (see minPlaylistTimeout). repo can't serve it:
+	// its transport gives up on response headers after timeout.
+	playlistTimeout time.Duration
+	playlistRepo    *upstreamRepository
 	// excludeGroupPrefixes is cfg.ExcludeGroupPrefixes lowercased once here
 	// rather than per playlist line (see FeedConfig.ExcludeGroupPrefixes).
 	excludeGroupPrefixes []string
@@ -196,6 +201,8 @@ func newFeedService(cfg FeedConfig, repo *upstreamRepository, logger *slog.Logge
 		name:                 cfg.Name,
 		target:               target,
 		timeout:              cfg.Timeout,
+		playlistTimeout:      max(cfg.Timeout, minPlaylistTimeout),
+		playlistRepo:         newUpstreamRepository(logger, max(cfg.Timeout, minPlaylistTimeout)),
 		excludeGroupPrefixes: lowercaseAll(cfg.ExcludeGroupPrefixes),
 		creds:                cfg.Credentials,
 		upstreamCreds:        upstreamCreds,
@@ -555,12 +562,12 @@ func rewriteAttrURI(line string, base *url.URL, writeURI uriWriter) string {
 // own client disconnects must not cancel the fetch for the followers sharing
 // its result.
 func (s *feedService) fetchPlaylist(reqHeader http.Header) (playlistFetchResult, error) {
-	tctx, cancel := context.WithTimeout(context.Background(), s.timeout)
+	tctx, deadline, cancel := newFetchDeadline(context.Background(), s.playlistTimeout)
 	defer cancel()
 
 	// One client's Range must not become the partial body every viewer is
 	// served from the cache.
-	resp, err := s.repo.fetchWithRetry(tctx, s.target.String(), withoutRange(reqHeader))
+	resp, err := s.playlistRepo.fetchWithRetry(tctx, s.target.String(), withoutRange(reqHeader))
 	if err != nil {
 		return playlistFetchResult{}, s.upstreamFailure(tctx, err)
 	}
@@ -569,7 +576,7 @@ func (s *feedService) fetchPlaylist(reqHeader http.Header) (playlistFetchResult,
 	if pfErr := s.upstreamStatusFailure(tctx, s.target, resp); pfErr != nil {
 		return playlistFetchResult{}, pfErr
 	}
-	return s.readAndRewrite(tctx, resp.Body, resp.Request.URL, resp.StatusCode, resp.ContentLength, s.writeStreamURI)
+	return s.readAndRewrite(tctx, deadline.reader(resp.Body), resp.Request.URL, resp.StatusCode, resp.ContentLength, s.writeStreamURI)
 }
 
 // upstreamFailure logs a failed upstream fetch, counts it, and returns the
@@ -630,7 +637,7 @@ func (s *feedService) readAndRewrite(ctx context.Context, body io.Reader, target
 // with a context detached from any single caller rather than the request that
 // happened to trigger it.
 func (s *feedService) fetchEPG() (epgFetchResult, error) {
-	tctx, cancel := context.WithTimeout(context.Background(), s.timeout)
+	tctx, deadline, cancel := newFetchDeadline(context.Background(), s.timeout)
 	defer cancel()
 
 	target := s.epgTarget()
@@ -644,7 +651,7 @@ func (s *feedService) fetchEPG() (epgFetchResult, error) {
 		return epgFetchResult{}, pfErr
 	}
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := io.ReadAll(deadline.reader(resp.Body))
 	if err != nil {
 		loggerFromContext(tctx, s.logger).ErrorContext(tctx, "epg read failed", "error", redactErr(err))
 		return epgFetchResult{}, &playlistFetchError{status: http.StatusBadGateway, msg: "read failed"}
@@ -770,12 +777,10 @@ func (s *feedService) serve(reqCtx context.Context, w http.ResponseWriter, metho
 // this feed's own /stream ones.
 func (s *feedService) serveWith(reqCtx context.Context, w http.ResponseWriter, method string, reqHeader http.Header, target *url.URL, baseURL string, writeURI uriWriter) {
 	logger := loggerFromContext(reqCtx, s.logger)
-	// A timer rather than context.WithTimeout: the deadline has to bound the
-	// fetch and any playlist read, yet stop short of a relayed body, which a
-	// context deadline would cut off mid-movie.
-	fetchCtx, cancel := context.WithCancel(reqCtx)
+	// The deadline has to bound the fetch and any playlist read, yet stop short
+	// of a relayed body, which it would otherwise cut off mid-movie.
+	fetchCtx, deadline, cancel := newFetchDeadline(reqCtx, s.timeout)
 	defer cancel()
-	deadline := time.AfterFunc(s.timeout, cancel)
 
 	resp, err := s.repo.fetchWithRetry(fetchCtx, target.String(), reqHeader)
 	if err != nil {
@@ -802,7 +807,7 @@ func (s *feedService) serveWith(reqCtx context.Context, w http.ResponseWriter, m
 	peeked, _ := buf.Peek(512)
 
 	if shouldRewritePlaylist(target, contentType, peeked) {
-		result, err := s.readAndRewrite(reqCtx, buf, resp.Request.URL, resp.StatusCode, resp.ContentLength, writeURI)
+		result, err := s.readAndRewrite(reqCtx, deadline.reader(buf), resp.Request.URL, resp.StatusCode, resp.ContentLength, writeURI)
 		if err != nil {
 			writeUpstreamError(w, err)
 			return
@@ -811,7 +816,7 @@ func (s *feedService) serveWith(reqCtx context.Context, w http.ResponseWriter, m
 		return
 	}
 
-	deadline.Stop()
+	deadline.stop()
 
 	// A body of known length is finite — an HLS segment or a ranged VOD chunk —
 	// so it is copied once, as is a movie or episode however it is framed. Only

@@ -82,7 +82,7 @@ func (s *feedService) fetchXtreamAPI(reqCtx context.Context, reqHeader http.Head
 	logger := loggerFromContext(reqCtx, s.logger)
 	target := s.xtreamAPITarget(rawQuery)
 
-	tctx, cancel := context.WithTimeout(reqCtx, s.timeout)
+	tctx, deadline, cancel := newFetchDeadline(reqCtx, s.timeout)
 	defer cancel()
 
 	resp, err := s.repo.fetchWithRetry(tctx, target.String(), reqHeader)
@@ -95,7 +95,7 @@ func (s *feedService) fetchXtreamAPI(reqCtx context.Context, reqHeader http.Head
 		return 0, nil, pfErr
 	}
 
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxXtreamAPIBody+1))
+	body, err := io.ReadAll(io.LimitReader(deadline.reader(resp.Body), maxXtreamAPIBody+1))
 	if err != nil {
 		logger.ErrorContext(reqCtx, "xtream api read failed", "error", redactErr(err))
 		return 0, nil, &playlistFetchError{status: http.StatusBadGateway, msg: "read failed"}
