@@ -123,6 +123,9 @@ func (p *Proxy) Mux() *http.ServeMux {
 	admin("POST /admin/views/toggle", p.requireViews(p.handleAdminViewToggle))
 	admin("DELETE /admin/views/{name}", p.requireViews(p.handleAdminViewDelete))
 	mux.HandleFunc("/{prefix}/{username}/{password}/{rest...}", p.withRequestLogger(p.handleStream))
+	// Xtream's short live form, /<username>/<password>/<id>. Without its own
+	// route the pattern above redirects it and reads every field one off.
+	mux.HandleFunc("/{username}/{password}/{file}", p.withRequestLogger(p.handleShortStream))
 	mux.HandleFunc("/health", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Cache-Control", "no-store, max-age=0")
 		w.WriteHeader(http.StatusOK)
@@ -390,6 +393,13 @@ func (p *Proxy) handleStream(w http.ResponseWriter, r *http.Request) {
 	f.instrument(routeStream, requestHost(r), w, func(w http.ResponseWriter) {
 		svc.serve(r.Context(), w, r.Header, target, requestBaseURL(r))
 	})
+}
+
+// handleShortStream serves a live link that has no type segment.
+func (p *Proxy) handleShortStream(w http.ResponseWriter, r *http.Request) {
+	r.SetPathValue("prefix", bareCredsStreamPrefix)
+	r.SetPathValue("rest", r.PathValue("file"))
+	p.handleStream(w, r)
 }
 
 // handleShare serves a temporary, token-scoped share created by
