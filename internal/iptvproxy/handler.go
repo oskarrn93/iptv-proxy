@@ -355,16 +355,8 @@ func (p *Proxy) handleStream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	prefix := r.PathValue("prefix")
-	if v != nil && !p.viewMayStream(r, f, v, prefix) {
-		http.Error(w, "not found", http.StatusNotFound)
-		return
-	}
-	target := f.streamTarget(prefix, r.PathValue("rest"), r.URL.RawQuery)
-
-	kind := classifySessionKind(prefix)
-	f.metrics.sessionStarted(kind)
-	defer f.metrics.sessionEnded(kind)
+	prefix, rest := r.PathValue("prefix"), r.PathValue("rest")
+	target := f.streamTarget(prefix, rest, r.URL.RawQuery)
 
 	// Nested playlist links are written with the serving feedService's
 	// credentials, so a view must serve as itself or it would hand its client
@@ -372,7 +364,27 @@ func (p *Proxy) handleStream(w http.ResponseWriter, r *http.Request) {
 	svc := f
 	if v != nil {
 		svc = f.forView(v.Credentials)
+		// The view's links carry its credentials wherever the feed's stood,
+		// so those are what has to be swapped for the upstream's.
+		builder := f
+		if f.upstreamCreds != (Credentials{}) {
+			builder = svc
+		}
+		viewTarget := builder.streamTarget(prefix, rest, r.URL.RawQuery)
+		// Swapping upstream credentials in beyond the usual slot must not
+		// open an API endpoint (get.php and the like answer unfiltered).
+		restored := viewTarget.String() != target.String()
+		target = viewTarget
+		if (restored && isScriptPath(target.Path)) || !p.viewMayStream(r, f, v, builder, target) {
+			http.Error(w, "not found", http.StatusNotFound)
+			return
+		}
 	}
+
+	kind := classifySessionKind(prefix)
+	f.metrics.sessionStarted(kind)
+	defer f.metrics.sessionEnded(kind)
+
 	f.instrument(routeStream, requestHost(r), w, func(w http.ResponseWriter) {
 		svc.serve(r.Context(), w, r.Header, target, requestBaseURL(r))
 	})

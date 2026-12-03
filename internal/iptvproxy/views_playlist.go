@@ -134,7 +134,8 @@ func buildViewPlaylist(body string, m *curation.Matcher, feed, view Credentials)
 			pending = append(pending, line)
 		case pending != nil:
 			ok := m.Allow(curation.ParseEntry(extinf, trimmed))
-			if prefix, rest, isLink := linkParts(trimmed); isLink {
+			// Keyed as the view sees the link, which is how it comes back.
+			if prefix, rest, isLink := linkParts(swapLinkCredentials(trimmed, feed, view)); isLink {
 				if unescaped, err := url.PathUnescape(rest); err == nil {
 					rest = unescaped
 				}
@@ -203,12 +204,25 @@ func plainPath(rest string) bool {
 	return true
 }
 
-// viewMayStream reports whether the view may play the stream link r asks for.
-// A live channel the view's rules exclude, or the playlist doesn't list, is
-// refused, so guessing or remembering its URL gets a view nowhere, as is any
-// unlisted shape under a live prefix. Other links (HLS segments,
+// isScriptPath reports whether any segment of path names a PHP script.
+func isScriptPath(path string) bool {
+	for segment := range strings.SplitSeq(strings.ToLower(path), "/") {
+		if strings.HasSuffix(segment, ".php") {
+			return true
+		}
+	}
+	return false
+}
+
+// viewMayStream reports whether the view may fetch target, which builder
+// rebuilt from the view's request. The check runs on the upstream path rather
+// than the request's, so no spelling of a link (say, a whole live path carried
+// under the fallback prefix) shows the check one thing and the upstream
+// another. A live channel the view's rules exclude, or the playlist doesn't
+// list, is refused, so guessing or remembering its URL gets a view nowhere, as
+// is any unlisted shape under a live prefix. Other links (HLS segments,
 // sub-playlists) pass: they belong to a channel the view already reached.
-func (p *Proxy) viewMayStream(r *http.Request, f *feedService, v *resolvedView, prefix string) bool {
+func (p *Proxy) viewMayStream(r *http.Request, f *feedService, v *resolvedView, builder *feedService, target *url.URL) bool {
 	// Debug: this runs for every stream and segment request a view makes.
 	result, err := f.getPlaylistLogged(r.Context(), r.Header, slog.LevelDebug)
 	if err != nil {
@@ -217,12 +231,14 @@ func (p *Proxy) viewMayStream(r *http.Request, f *feedService, v *resolvedView, 
 		return false
 	}
 	vp := v.playlist(f, result.body)
-	key, isChannel := streamKey(prefix, r.PathValue("rest"))
+	path, _ := builder.hideCredentials().apply(target.Path, "")
+	prefix, rest := streamURIPathParts(path, builder.creds)
+	key, isChannel := streamKey(prefix, rest)
 	if allowed, listed := vp.channels[key]; listed {
 		return allowed
 	}
 	// A live channel the playlist doesn't list (say, one the feed's
 	// exclude_group_prefixes dropped) isn't one the view's rules ever allowed.
 	livePrefix := prefix == "live" || prefix == bareCredsStreamPrefix || prefix == "timeshift"
-	return !isChannel && !livePrefix && plainPath(r.PathValue("rest"))
+	return !isChannel && !livePrefix && plainPath(strings.TrimPrefix(target.Path, "/"))
 }

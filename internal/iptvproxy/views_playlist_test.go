@@ -173,3 +173,31 @@ func TestView_StreamRejectsRespelledChannelLinks(t *testing.T) {
 	}
 	assert.Equal(t, http.StatusOK, get(p, "/hls/viewer/vpw/token/seg1.ts").Code)
 }
+
+func TestView_StreamRestoresViewCredentials(t *testing.T) {
+	p, _ := newViewProxy(t, curation.Rules{Exclude: []curation.Pattern{{Field: curation.FieldName, Regex: "ESPN"}}})
+	var got []string
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/get.php" {
+			io.WriteString(w, viewTestPlaylist)
+			return
+		}
+		got = append(got, r.URL.RequestURI())
+		io.WriteString(w, "bytes")
+	}))
+	t.Cleanup(upstream.Close)
+	p.feeds[0] = newTestService(t, upstream.URL+"/get.php?username=u1&password=p1")
+
+	require.Equal(t, http.StatusOK, get(p, "/hls/viewer/vpw/seg1.ts?username=viewer&password=vpw").Code)
+	require.Equal(t, http.StatusOK, get(p, "/stream/viewer/vpw/hls/viewer/vpw/seg2.ts").Code)
+	assert.Equal(t, []string{"/hls/u1/p1/seg1.ts?password=p1&username=u1", "/hls/u1/p1/seg2.ts"}, got)
+
+	for _, target := range []string{
+		"/stream/viewer/vpw/live/viewer/vpw/103.ts",
+		"/stream/viewer/vpw/viewer/vpw/103",
+		"/stream/viewer/vpw/get.php?username=viewer&password=vpw",
+		"/stream/viewer/vpw/streaming/clients_live.php?username=viewer&password=vpw&stream=103",
+	} {
+		assert.Equal(t, http.StatusNotFound, get(p, target).Code, target)
+	}
+}
