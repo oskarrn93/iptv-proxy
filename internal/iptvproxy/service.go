@@ -728,15 +728,15 @@ func (s *feedService) getPlaylistLogged(reqCtx context.Context, reqHeader http.H
 // response to w: a rewritten playlist, a copied VOD segment, or a
 // reconnecting live TS relay. Nested playlist URIs are rewritten as normal
 // /stream links (see writeStreamURI).
-func (s *feedService) serve(reqCtx context.Context, w http.ResponseWriter, reqHeader http.Header, target *url.URL, baseURL string) {
-	s.serveWith(reqCtx, w, reqHeader, target, baseURL, s.writeStreamURI)
+func (s *feedService) serve(reqCtx context.Context, w http.ResponseWriter, method string, reqHeader http.Header, target *url.URL, baseURL string) {
+	s.serveWith(reqCtx, w, method, reqHeader, target, baseURL, s.writeStreamURI)
 }
 
 // serveWith is serve with the playlist-rewrite link strategy pulled out as a
 // parameter, so handleShare can reuse the exact same fetch/rewrite/live-relay
 // logic while writing nested playlist URIs as /share/<token> links instead of
 // this feed's own /stream ones.
-func (s *feedService) serveWith(reqCtx context.Context, w http.ResponseWriter, reqHeader http.Header, target *url.URL, baseURL string, writeURI uriWriter) {
+func (s *feedService) serveWith(reqCtx context.Context, w http.ResponseWriter, method string, reqHeader http.Header, target *url.URL, baseURL string, writeURI uriWriter) {
 	logger := loggerFromContext(reqCtx, s.logger)
 	// A timer rather than context.WithTimeout: the deadline has to bound the
 	// fetch and any playlist read, yet stop short of a relayed body, which a
@@ -795,7 +795,10 @@ func (s *feedService) serveWith(reqCtx context.Context, w http.ResponseWriter, r
 	// connection for what the provider sees as the same channel. Checked
 	// before any header is written, since the response is a 409 if the target
 	// is already busy.
-	if live {
+	// A HEAD has no body to relay, so it must neither claim the channel nor
+	// read an unbounded upstream until the client hangs up.
+	head := method == http.MethodHead
+	if live && !head {
 		liveKey := target.String()
 		if !s.liveTargets.acquire(liveKey) {
 			logger.WarnContext(reqCtx, "rejecting duplicate live stream request", "target", s.redactedTarget(target))
@@ -822,6 +825,9 @@ func (s *feedService) serveWith(reqCtx context.Context, w http.ResponseWriter, r
 		}
 	}
 	w.WriteHeader(resp.StatusCode)
+	if head {
+		return
+	}
 
 	if live {
 		if err := s.streamLive(reqCtx, w, withoutRange(reqHeader), target, readCloserWrapper{Reader: buf, Closer: resp.Body}); err != nil {

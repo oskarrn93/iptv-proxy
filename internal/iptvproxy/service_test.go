@@ -522,13 +522,13 @@ func TestServeWith_RejectsConcurrentLiveStreamToSameTarget(t *testing.T) {
 			<-w.wroteHeader
 			close(firstStarted)
 		}()
-		s.serve(firstCtx, w, http.Header{}, target, "http://proxy.example.com")
+		s.serve(firstCtx, w, http.MethodGet, http.Header{}, target, "http://proxy.example.com")
 	}()
 
 	<-firstStarted
 
 	rec := httptest.NewRecorder()
-	s.serve(context.Background(), rec, http.Header{}, target, "http://proxy.example.com")
+	s.serve(context.Background(), rec, http.MethodGet, http.Header{}, target, "http://proxy.example.com")
 	assert.Equal(t, http.StatusConflict, rec.Code, "a second concurrent request for the same live target must be rejected")
 
 	firstCancel()
@@ -653,7 +653,7 @@ func TestServeWith_RelayOutlivesFetchTimeout(t *testing.T) {
 	target, _ := url.Parse(upstream.URL + "/movie/alice/secret/1.mkv")
 
 	w := httptest.NewRecorder()
-	s.serve(context.Background(), w, http.Header{}, target, "http://proxy.example.com")
+	s.serve(context.Background(), w, http.MethodGet, http.Header{}, target, "http://proxy.example.com")
 
 	assert.Equal(t, strings.Repeat("a", 1024)+"56789", w.Body.String())
 }
@@ -721,7 +721,7 @@ func TestServeWith_ExtensionlessLiveKeepsOneConnection(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 800*time.Millisecond)
 	defer cancel()
 
-	s.serveWith(ctx, httptest.NewRecorder(), http.Header{}, target, "http://proxy", s.writeStreamURI)
+	s.serveWith(ctx, httptest.NewRecorder(), http.MethodGet, http.Header{}, target, "http://proxy", s.writeStreamURI)
 
 	assert.EqualValues(t, 1, hits.Load())
 }
@@ -742,7 +742,26 @@ func TestServeWith_HungUpstreamStillTimesOut(t *testing.T) {
 	target, _ := url.Parse(srv.URL + "/movie/u/p/1.mkv")
 	rec := httptest.NewRecorder()
 
-	s.serveWith(context.Background(), rec, http.Header{}, target, "http://proxy", s.writeStreamURI)
+	s.serveWith(context.Background(), rec, http.MethodGet, http.Header{}, target, "http://proxy", s.writeStreamURI)
 
 	assert.Equal(t, http.StatusBadGateway, rec.Code)
+}
+
+func TestServeWith_HeadOnLiveChannelReturnsWithoutRelaying(t *testing.T) {
+	release := make(chan struct{})
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "video/mp2t")
+		_, _ = w.Write(bytes.Repeat([]byte{0x47}, 1024))
+		w.(http.Flusher).Flush()
+		<-release
+	}))
+	defer upstream.Close()
+	defer close(release)
+
+	s := newTestService(t, upstream.URL+"/get.php")
+	target, _ := url.Parse(upstream.URL + "/live/x.ts")
+
+	s.serve(context.Background(), httptest.NewRecorder(), http.MethodHead, http.Header{}, target, "http://proxy")
+
+	assert.True(t, s.liveTargets.acquire(target.String()))
 }

@@ -391,7 +391,7 @@ func (p *Proxy) handleStream(w http.ResponseWriter, r *http.Request) {
 	defer f.metrics.sessionEnded(kind)
 
 	f.instrument(routeStream, requestHost(r), w, func(w http.ResponseWriter) {
-		svc.serve(r.Context(), w, r.Header, target, requestBaseURL(r))
+		svc.serve(r.Context(), w, r.Method, r.Header, target, requestBaseURL(r))
 	})
 }
 
@@ -434,7 +434,7 @@ func (p *Proxy) handleShare(w http.ResponseWriter, r *http.Request) {
 	sh.feed.instrument(routeShare, requestHost(r), w, func(w http.ResponseWriter) {
 		loggerFromContext(r.Context(), sh.feed.logger).InfoContext(r.Context(), "share request",
 			"feed", sh.feed.name, "method", r.Method, "remote_addr", r.RemoteAddr, "host", requestHost(r))
-		sh.feed.serveWith(r.Context(), w, r.Header, target, requestBaseURL(r), shareURIWriter(token, sh))
+		sh.feed.serveWith(r.Context(), w, r.Method, r.Header, target, requestBaseURL(r), shareURIWriter(token, sh))
 	})
 }
 
