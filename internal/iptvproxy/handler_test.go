@@ -399,3 +399,29 @@ func TestMetricsEndpoint_Disabled(t *testing.T) {
 
 	assert.Equal(t, http.StatusNotFound, rec.Code)
 }
+
+func TestXMLTVRouteServesGuide(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("<tv></tv>"))
+	}))
+	defer upstream.Close()
+
+	rec := get(newTestProxy(t, upstream.URL+"/get.php"), "/xmltv.php?username=alice&password=secret")
+
+	require.Equal(t, http.StatusOK, rec.Code)
+	assert.Equal(t, "<tv></tv>", rec.Body.String())
+}
+
+func TestShortXtreamStreamURL(t *testing.T) {
+	var path string
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		path = r.URL.Path
+		_, _ = w.Write([]byte("bytes"))
+	}))
+	defer upstream.Close()
+
+	rec := get(newTestProxy(t, upstream.URL+"/get.php?username=u1&password=p1"), "/alice/secret/12.ts")
+
+	require.Equal(t, http.StatusOK, rec.Code)
+	assert.Equal(t, "/u1/p1/12.ts", path)
+}

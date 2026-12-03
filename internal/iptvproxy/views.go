@@ -148,16 +148,21 @@ func (s *viewStore) Get(name string) (resolvedView, error) {
 	return resolvedView{}, errViewNotFound
 }
 
-// Put creates the view, or replaces the existing one of the same name. The
-// change is persisted before it becomes visible, so a failed write leaves the
-// in-memory set matching the file.
-func (s *viewStore) Put(v View) error {
+// Create adds a new view, refusing to replace one of the same name.
+func (s *viewStore) Create(v View) error { return s.save(v, false) }
+
+// Put creates the view, or replaces the existing one of the same name.
+func (s *viewStore) Put(v View) error { return s.save(v, true) }
+
+// save persists the change before it becomes visible, so a failed write leaves
+// the in-memory set matching the file.
+func (s *viewStore) save(v View, replace bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	i := slices.IndexFunc(s.views, func(e resolvedView) bool { return e.Name == v.Name })
 	others := s.views
-	if i >= 0 {
+	if i >= 0 && replace {
 		others = slices.Delete(slices.Clone(s.views), i, i+1)
 	}
 	rv, err := s.resolve(v, others)

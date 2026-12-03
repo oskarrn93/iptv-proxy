@@ -82,7 +82,7 @@ func (s *feedService) fetchXtreamAPI(reqCtx context.Context, reqHeader http.Head
 	logger := loggerFromContext(reqCtx, s.logger)
 	target := s.xtreamAPITarget(rawQuery)
 
-	tctx, cancel := context.WithTimeout(reqCtx, s.timeout)
+	tctx, deadline, cancel := newFetchDeadline(reqCtx, s.timeout)
 	defer cancel()
 
 	resp, err := s.repo.fetchWithRetry(tctx, target.String(), reqHeader)
@@ -95,7 +95,7 @@ func (s *feedService) fetchXtreamAPI(reqCtx context.Context, reqHeader http.Head
 		return 0, nil, pfErr
 	}
 
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxXtreamAPIBody+1))
+	body, err := io.ReadAll(io.LimitReader(deadline.reader(resp.Body), maxXtreamAPIBody+1))
 	if err != nil {
 		logger.ErrorContext(reqCtx, "xtream api read failed", "error", redactErr(err))
 		return 0, nil, &playlistFetchError{status: http.StatusBadGateway, msg: "read failed"}
@@ -238,22 +238,23 @@ func (s *feedService) rewriteServerInfo(m map[string]interface{}, baseURL string
 	}
 }
 
-// rewriteXtreamURLString rewrites raw if it is an absolute URL on this feed's
-// own upstream host into the same /<prefix>/<username>/<password>/<file>
-// proxy link shape a rewritten playlist entry gets (see writeStreamURI) —
-// covering fields like a VOD/series entry's "direct_source" that some Xtream
-// upstreams populate with a ready-to-play URL instead of leaving the client to
-// build one from user_info/server_info. Anything else (a name, a date, an
-// image URL on some other CDN host) is returned unchanged. The scheme prefix
-// check avoids running url.Parse over every string leaf in a response —
-// channel names, dates, ids — that can never be an absolute URL in the first
-// place; a large VOD/series listing can have thousands of such leaves.
+// rewriteXtreamURLString rewrites raw if it is an absolute URL that would give
+// the upstream away (see revealsUpstream) into the same
+// /<prefix>/<username>/<password>/<file> proxy link shape a rewritten playlist
+// entry gets (see writeStreamURI) — covering fields like a VOD/series entry's
+// "direct_source" that some Xtream upstreams populate with a ready-to-play URL
+// instead of leaving the client to build one from user_info/server_info.
+// Anything else (a name, a date, an image URL on some other CDN host) is
+// returned unchanged. The "://" check avoids running url.Parse over every
+// string leaf in a response — channel names, dates, ids — that can never be an
+// absolute URL in the first place; a large VOD/series listing can have
+// thousands of such leaves.
 func (s *feedService) rewriteXtreamURLString(raw, baseURL string) string {
-	if !strings.HasPrefix(raw, "http://") && !strings.HasPrefix(raw, "https://") {
+	if !strings.Contains(raw, "://") {
 		return raw
 	}
 	u, err := url.Parse(raw)
-	if err != nil || !u.IsAbs() || !strings.EqualFold(u.Host, s.target.Host) {
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || !s.revealsUpstream(u) {
 		return raw
 	}
 	var out strings.Builder

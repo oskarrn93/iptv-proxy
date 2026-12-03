@@ -80,7 +80,9 @@ func (t trustPolicy) clientAddr(r *http.Request) (netip.Addr, bool) {
 	if !containsAddr(t.trustedProxies, peer) {
 		return peer, true
 	}
-	hops := strings.Split(r.Header.Get("X-Forwarded-For"), ",")
+	// A proxy may append its hop as a separate header line instead of extending
+	// the first one.
+	hops := strings.Split(strings.Join(r.Header.Values("X-Forwarded-For"), ","), ",")
 	for i := len(hops) - 1; i >= 0; i-- {
 		hop := strings.TrimSpace(hops[i])
 		if hop == "" {

@@ -7,39 +7,39 @@ import (
 	"math"
 	"net/http"
 	"net/url"
+	"sync"
 	"time"
 )
 
 const (
 	// maxSupportedBitrateBytesPerSec is the highest sustained upstream
-	// bitrate the delay buffer's channel is sized to hold for a full delay
-	// window without the producer stalling on a channel send — well above
-	// even a high-bitrate 4K feed, with headroom.
+	// bitrate the delay buffer is sized to hold for a full delay window
+	// without the producer stalling — well above even a high-bitrate 4K feed,
+	// with headroom.
 	maxSupportedBitrateBytesPerSec = 100_000_000 / 8 // 100 Mbps
 
-	// minDelayChunks floors channel capacity for very short delays, where
+	// minDelayBufferBytes floors the capacity for very short delays, where
 	// bitrate*delay alone would undersize it relative to bufferedCopy's own
 	// chunk-at-a-time pacing.
-	minDelayChunks = 256
+	minDelayBufferBytes = 256 * bufferSize
+
+	// coalesceWindow is how close together reads must be to share a chunk, and
+	// so the most any byte's release time can move.
+	coalesceWindow = 10 * time.Millisecond
 )
 
-// delayBufferChunkCapacity sizes the delayedReader's channel so it can hold
-// a full `delay` window of chunks at maxSupportedBitrateBytesPerSec without
-// pump's channel send blocking before Read's own elapsed-time check does —
-// see newDelayedReader. A fixed chunk count (the previous behavior) sized
-// for typical bitrates fills up well before `delay` elapses on a high-bitrate
-// 4K stream, at which point pump blocks on the channel send and stalls reads
-// from the real upstream connection — the exact kind of stall the buffer
-// exists to smooth over.
-func delayBufferChunkCapacity(delay time.Duration) int {
-	needed := int(math.Ceil(delay.Seconds() * maxSupportedBitrateBytesPerSec / bufferSize))
-	return max(needed, minDelayChunks)
+// delayBufferLimit is how many bytes a delayedReader holds before it stops
+// reading upstream. Counted in bytes, not reads: an upstream arriving in small
+// pieces would otherwise fill the buffer long before `delay` had passed, and
+// stall the very connection the buffer exists to smooth over.
+func delayBufferLimit(delay time.Duration) int {
+	return max(int(math.Ceil(delay.Seconds()*maxSupportedBitrateBytesPerSec)), minDelayBufferBytes)
 }
 
 // delayChunk is one read from the upstream side of a delayedReader, tagged
 // with when it was read so Read can hold it until bufferDuration has
 // elapsed. err is set instead of data on the final chunk, carrying the
-// upstream's terminal error (io.EOF included) through the same channel
+// upstream's terminal error (io.EOF included) through the same queue
 // rather than a second signaling path.
 type delayChunk struct {
 	data []byte
@@ -59,48 +59,111 @@ type delayChunk struct {
 // reaches delay the reader has caught up to the same full-delay protection
 // as before, and stays there for the rest of the stream.
 type delayedReader struct {
-	ctx    context.Context
-	delay  time.Duration
-	start  time.Time
-	chunks chan delayChunk
-	buf    []byte
-	err    error
+	ctx   context.Context
+	delay time.Duration
+	start time.Time
+	limit int
+	buf   []byte
+	err   error
+
+	mu     sync.Mutex
+	queue  []delayChunk
+	queued int
+	// added and drained wake the one reader and the one pump respectively.
+	added, drained chan struct{}
 }
 
 func newDelayedReader(ctx context.Context, src io.Reader, delay time.Duration) *delayedReader {
 	dr := &delayedReader{
-		ctx:    ctx,
-		chunks: make(chan delayChunk, delayBufferChunkCapacity(delay)),
-		delay:  delay,
-		start:  time.Now(),
+		ctx:     ctx,
+		delay:   delay,
+		start:   time.Now(),
+		limit:   delayBufferLimit(delay),
+		added:   make(chan struct{}, 1),
+		drained: make(chan struct{}, 1),
 	}
 	go dr.pump(src)
 	return dr
 }
 
-// pump reads src to completion (or until ctx is done) and forwards every
-// chunk, timestamped, to dr.chunks — including the terminal error, so Read
-// never needs a second channel to learn the stream ended.
+// pump reads src to completion (or until ctx is done) and queues every chunk,
+// timestamped — including the terminal error, so Read never needs a second
+// path to learn the stream ended.
 func (dr *delayedReader) pump(src io.Reader) {
-	defer close(dr.chunks)
 	buf := make([]byte, bufferSize)
 	for {
 		n, err := src.Read(buf)
-		if n > 0 {
-			chunk := bytes.Clone(buf[:n])
-			select {
-			case dr.chunks <- delayChunk{data: chunk, at: time.Now()}:
-			case <-dr.ctx.Done():
-				return
-			}
-		}
-		if err != nil {
-			select {
-			case dr.chunks <- delayChunk{err: err, at: time.Now()}:
-			case <-dr.ctx.Done():
-			}
+		if n > 0 && !dr.push(delayChunk{data: buf[:n], at: time.Now()}) {
 			return
 		}
+		if err != nil {
+			dr.push(delayChunk{err: err, at: time.Now()})
+			return
+		}
+	}
+}
+
+// push queues a copy of c, waiting while the buffer is full. It reports false
+// if ctx ended first.
+func (dr *delayedReader) push(c delayChunk) bool {
+	for {
+		dr.mu.Lock()
+		if dr.queued < dr.limit {
+			dr.enqueueLocked(c)
+			dr.mu.Unlock()
+			signal(dr.added)
+			return true
+		}
+		dr.mu.Unlock()
+		select {
+		case <-dr.drained:
+		case <-dr.ctx.Done():
+			return false
+		}
+	}
+}
+
+// enqueueLocked merges c into the newest chunk when they arrived together, so a
+// stream delivered in tiny reads doesn't cost an entry per read.
+func (dr *delayedReader) enqueueLocked(c delayChunk) {
+	dr.queued += len(c.data)
+	if n := len(dr.queue); n > 0 && c.err == nil {
+		last := &dr.queue[n-1]
+		if len(last.data)+len(c.data) <= bufferSize && c.at.Sub(last.at) < coalesceWindow {
+			last.data = append(last.data, c.data...)
+			return
+		}
+	}
+	c.data = bytes.Clone(c.data)
+	dr.queue = append(dr.queue, c)
+}
+
+// pop takes the oldest chunk, waiting for one to arrive.
+func (dr *delayedReader) pop() (delayChunk, error) {
+	for {
+		dr.mu.Lock()
+		if len(dr.queue) > 0 {
+			c := dr.queue[0]
+			dr.queue[0] = delayChunk{}
+			dr.queue = dr.queue[1:]
+			dr.queued -= len(c.data)
+			dr.mu.Unlock()
+			signal(dr.drained)
+			return c, nil
+		}
+		dr.mu.Unlock()
+		select {
+		case <-dr.added:
+		case <-dr.ctx.Done():
+			return delayChunk{}, dr.ctx.Err()
+		}
+	}
+}
+
+func signal(ch chan struct{}) {
+	select {
+	case ch <- struct{}{}:
+	default:
 	}
 }
 
@@ -111,15 +174,9 @@ func (dr *delayedReader) Read(p []byte) (int, error) {
 		if dr.err != nil {
 			return 0, dr.err
 		}
-		var chunk delayChunk
-		var ok bool
-		select {
-		case chunk, ok = <-dr.chunks:
-		case <-dr.ctx.Done():
-			return 0, dr.ctx.Err()
-		}
-		if !ok {
-			return 0, io.EOF
+		chunk, err := dr.pop()
+		if err != nil {
+			return 0, err
 		}
 		// Ramp the held-back amount from 0 up to dr.delay over the first
 		// dr.delay of wall-clock time since streaming started, rather than

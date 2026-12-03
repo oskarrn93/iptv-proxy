@@ -80,26 +80,25 @@ func TestHandleShare_UnknownOrExpiredToken(t *testing.T) {
 	assert.Equal(t, http.StatusNotFound, rec.Code)
 }
 
-// TestHandleShare_RejectsForeignHost checks the same SSRF-closing property
-// handleStream already has (see TestHandleStream_CannotReachAnotherHost): even
-// a correctly sealed ref can only ever point back at the upstream host the
-// share was created against, never an arbitrary one.
-func TestHandleShare_RejectsForeignHost(t *testing.T) {
+// A nested URI on another host than the share's own channel (a CDN, say) is
+// followed: only the proxy can have sealed the ref naming it.
+func TestHandleShare_FollowsSealedRefToAnotherHost(t *testing.T) {
+	cdn := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("from-cdn"))
+	}))
+	defer cdn.Close()
 	p := newTestProxy(t, "http://upstream.example.com/get.php")
-	feed := p.feeds[0]
 	target, err := url.Parse("http://upstream.example.com/live/x/y/1.ts")
 	require.NoError(t, err)
-	token, _ := p.shares.create(feed, target, sessionKindLive, time.Hour, "Test Channel")
+	token, _ := p.shares.create(p.feeds[0], target, sessionKindLive, time.Hour, "Test Channel")
 	sh, ok := p.shares.lookup(token)
 	require.True(t, ok)
-	evil, _ := url.Parse("http://evil.example.com/secret")
+	segment, _ := url.Parse(cdn.URL + "/seg.bin")
 
-	req := httptest.NewRequest(http.MethodGet, "/share/"+token+"?ref="+sh.sealRef(evil), nil)
-	req.SetPathValue("token", token)
-	rec := httptest.NewRecorder()
-	p.handleShare(rec, req)
+	rec := get(p, "/share/"+token+"?ref="+sh.sealRef(segment))
 
-	assert.Equal(t, http.StatusBadRequest, rec.Code)
+	require.Equal(t, http.StatusOK, rec.Code)
+	assert.Equal(t, "from-cdn", rec.Body.String())
 }
 
 // TestHandleShare_RejectsForgedOrForeignRef: a viewer can't write their own

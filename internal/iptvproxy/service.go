@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"hash/maphash"
 	"io"
 	"log/slog"
 	"net/http"
@@ -48,6 +49,11 @@ type feedService struct {
 	name    string
 	target  *url.URL
 	timeout time.Duration
+	// playlistTimeout and playlistRepo stand in for timeout and repo on the
+	// top-level playlist fetch (see minPlaylistTimeout). repo can't serve it:
+	// its transport gives up on response headers after timeout.
+	playlistTimeout time.Duration
+	playlistRepo    *upstreamRepository
 	// excludeGroupPrefixes is cfg.ExcludeGroupPrefixes lowercased once here
 	// rather than per playlist line (see FeedConfig.ExcludeGroupPrefixes).
 	excludeGroupPrefixes []string
@@ -60,6 +66,7 @@ type feedService struct {
 	upstreamCreds Credentials
 	repo          *upstreamRepository
 	logger        *slog.Logger
+	origins       originSealer
 	metrics       *feedMetrics
 	// clientBufferDelay configures the live-TS delay buffer (see
 	// streamLive/delayedReader): nil disables it, otherwise its value is how
@@ -190,18 +197,23 @@ func newFeedService(cfg FeedConfig, repo *upstreamRepository, logger *slog.Logge
 		clientBufferDelay = &clientBuffer.Duration
 	}
 
+	playlistTimeout := max(cfg.Timeout, minPlaylistTimeout)
+
 	return &feedService{
 		name:                 cfg.Name,
 		target:               target,
 		timeout:              cfg.Timeout,
+		playlistTimeout:      playlistTimeout,
+		playlistRepo:         newUpstreamRepository(logger, playlistTimeout),
 		excludeGroupPrefixes: lowercaseAll(cfg.ExcludeGroupPrefixes),
 		creds:                cfg.Credentials,
 		upstreamCreds:        upstreamCreds,
+		origins:              newOriginSealer(cfg),
 		repo:                 repo,
 		logger:               logger,
 		metrics:              metrics,
-		playlistCache:        newSingleflightCache[playlistFetchResult](playlistCacheTTL),
-		epgCache:             newSingleflightCache[epgFetchResult](epgCacheTTL),
+		playlistCache:        newSingleflightCache[playlistFetchResult](playlistCacheTTL, cfg.Timeout),
+		epgCache:             newSingleflightCache[epgFetchResult](epgCacheTTL, cfg.Timeout),
 		clientBufferDelay:    clientBufferDelay,
 		liveTargets:          newLiveTargetTracker(),
 	}, nil
@@ -228,14 +240,26 @@ func (s *feedService) matches(creds Credentials) (userOK, passOK bool) {
 }
 
 // streamTarget rebuilds the upstream URL a rewritten stream link stands for:
-// this feed's configured upstream scheme and host, with the link's path and
-// query put back the way writeStreamURI found them. The host comes from config
-// and never from the request, so a /stream request can only ever reach the
-// configured upstream — which is why nothing here has to check that the target
-// isn't a LAN address.
+// the link's path and query put back the way writeStreamURI found them, on this
+// feed's configured upstream scheme and host. The only other host reachable is
+// one the upstream itself pointed at, sealed into the link for that very path
+// (see originParam) — a client can't name one, which is why nothing here has to
+// check that the target isn't a LAN address.
 func (s *feedService) streamTarget(prefix, rest, rawQuery string) *url.URL {
+	rawQuery, sealed := cutOriginParam(rawQuery)
 	path, query := s.restoreCredentials().apply(streamURIPath(prefix, s.creds, rest), rawQuery)
-	return &url.URL{Scheme: s.target.Scheme, Host: s.target.Host, Path: path, RawQuery: query}
+	target := &url.URL{Scheme: s.target.Scheme, Host: s.target.Host, Path: path, RawQuery: query}
+	if origin, ok := s.origins.open(sealed, path); ok {
+		target.Scheme, target.Host = origin.Scheme, origin.Host
+	}
+	return target
+}
+
+// onUpstreamHost reports whether u names the configured upstream's host. Port
+// and scheme are deliberately ignored: providers list their own host on other
+// ports that are slower or dead, so such links use the configured origin.
+func (s *feedService) onUpstreamHost(u *url.URL) bool {
+	return strings.EqualFold(u.Hostname(), s.target.Hostname())
 }
 
 // epgTarget is this feed's upstream XMLTV guide URL: the same scheme/host as
@@ -319,11 +343,11 @@ func (s *feedService) rewritePlaylist(r io.Reader, srcURL *url.URL, sizeHint int
 				continue
 			}
 			skipURI = false
-			out.WriteString(line)
+			out.WriteString(s.rewriteCommentURLs(line, writeURI))
 		case strings.HasPrefix(trimmed, "#EXT-X-"):
-			out.WriteString(rewriteAttrURI(line, srcURL, writeURI))
+			out.WriteString(s.rewriteCommentURLs(rewriteAttrURI(line, srcURL, writeURI), writeURI))
 		case trimmed == "" || strings.HasPrefix(trimmed, "#"):
-			out.WriteString(line)
+			out.WriteString(s.rewriteCommentURLs(line, writeURI))
 		default:
 			if skipURI {
 				skipURI = false
@@ -385,6 +409,13 @@ func applyBaseURL(body, baseURL string) string {
 // Explicit writes rather than fmt.Fprintf: this runs once per playlist line,
 // and a full channel list is tens of thousands of lines.
 func (s *feedService) writeStreamURI(out *strings.Builder, resolved *url.URL) {
+	// The upstream's guide has its own route, which also keeps views, who are
+	// refused scripts under their stream links, able to load it.
+	if s.upstreamCreds != (Credentials{}) && resolved.Path == "/xmltv.php" && s.onUpstreamHost(resolved) {
+		query := url.Values{"username": {s.creds.Username}, "password": {s.creds.Password}}
+		out.WriteString(baseURLPlaceholder + epgLinkPrefix + query.Encode())
+		return
+	}
 	path, query := s.hideCredentials().apply(resolved.EscapedPath(), resolved.RawQuery)
 	prefix, rest := streamURIPathParts(path, s.creds)
 	out.WriteString(baseURLPlaceholder)
@@ -396,6 +427,12 @@ func (s *feedService) writeStreamURI(out *strings.Builder, resolved *url.URL) {
 	out.WriteString(s.creds.Password)
 	out.WriteByte('/')
 	out.WriteString(rest)
+	if (resolved.Scheme == "http" || resolved.Scheme == "https") && !s.onUpstreamHost(resolved) {
+		if query != "" {
+			query += "&"
+		}
+		query += originParam + "=" + s.origins.seal(resolved)
+	}
 	if query != "" {
 		out.WriteByte('?')
 		out.WriteString(query)
@@ -418,6 +455,9 @@ const fallbackStreamPrefix = "stream"
 // streamURIPathParts never emits it as a real prefix, so streamURIPath can
 // tell this shape apart from both the standard and fallback ones.
 const bareCredsStreamPrefix = "bare-creds"
+
+// epgLinkPrefix starts a rewritten link to the guide, after baseURLPlaceholder.
+const epgLinkPrefix = "/epg?"
 
 // streamURIPathParts splits a credential-swapped upstream path — this feed's
 // username/password already standing where the upstream's did — into the
@@ -523,12 +563,12 @@ func rewriteAttrURI(line string, base *url.URL, writeURI uriWriter) string {
 // own client disconnects must not cancel the fetch for the followers sharing
 // its result.
 func (s *feedService) fetchPlaylist(reqHeader http.Header) (playlistFetchResult, error) {
-	tctx, cancel := context.WithTimeout(context.Background(), s.timeout)
+	tctx, deadline, cancel := newFetchDeadline(context.Background(), s.playlistTimeout)
 	defer cancel()
 
 	// One client's Range must not become the partial body every viewer is
 	// served from the cache.
-	resp, err := s.repo.fetchWithRetry(tctx, s.target.String(), withoutRange(reqHeader))
+	resp, err := s.playlistRepo.fetchWithRetry(tctx, s.target.String(), withoutRange(reqHeader))
 	if err != nil {
 		return playlistFetchResult{}, s.upstreamFailure(tctx, err)
 	}
@@ -537,7 +577,7 @@ func (s *feedService) fetchPlaylist(reqHeader http.Header) (playlistFetchResult,
 	if pfErr := s.upstreamStatusFailure(tctx, s.target, resp); pfErr != nil {
 		return playlistFetchResult{}, pfErr
 	}
-	return s.readAndRewrite(tctx, resp.Body, resp.Request.URL, resp.StatusCode, resp.ContentLength, s.writeStreamURI)
+	return s.readAndRewrite(tctx, deadline.reader(resp.Body), resp.Request.URL, resp.StatusCode, resp.ContentLength, s.writeStreamURI)
 }
 
 // upstreamFailure logs a failed upstream fetch, counts it, and returns the
@@ -598,7 +638,7 @@ func (s *feedService) readAndRewrite(ctx context.Context, body io.Reader, target
 // with a context detached from any single caller rather than the request that
 // happened to trigger it.
 func (s *feedService) fetchEPG() (epgFetchResult, error) {
-	tctx, cancel := context.WithTimeout(context.Background(), s.timeout)
+	tctx, deadline, cancel := newFetchDeadline(context.Background(), s.timeout)
 	defer cancel()
 
 	target := s.epgTarget()
@@ -612,7 +652,7 @@ func (s *feedService) fetchEPG() (epgFetchResult, error) {
 		return epgFetchResult{}, pfErr
 	}
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := io.ReadAll(deadline.reader(resp.Body))
 	if err != nil {
 		loggerFromContext(tctx, s.logger).ErrorContext(tctx, "epg read failed", "error", redactErr(err))
 		return epgFetchResult{}, &playlistFetchError{status: http.StatusBadGateway, msg: "read failed"}
@@ -728,22 +768,20 @@ func (s *feedService) getPlaylistLogged(reqCtx context.Context, reqHeader http.H
 // response to w: a rewritten playlist, a copied VOD segment, or a
 // reconnecting live TS relay. Nested playlist URIs are rewritten as normal
 // /stream links (see writeStreamURI).
-func (s *feedService) serve(reqCtx context.Context, w http.ResponseWriter, reqHeader http.Header, target *url.URL, baseURL string) {
-	s.serveWith(reqCtx, w, reqHeader, target, baseURL, s.writeStreamURI)
+func (s *feedService) serve(reqCtx context.Context, w http.ResponseWriter, method string, reqHeader http.Header, target *url.URL, baseURL string) {
+	s.serveWith(reqCtx, w, method, reqHeader, target, baseURL, s.writeStreamURI)
 }
 
 // serveWith is serve with the playlist-rewrite link strategy pulled out as a
 // parameter, so handleShare can reuse the exact same fetch/rewrite/live-relay
 // logic while writing nested playlist URIs as /share/<token> links instead of
 // this feed's own /stream ones.
-func (s *feedService) serveWith(reqCtx context.Context, w http.ResponseWriter, reqHeader http.Header, target *url.URL, baseURL string, writeURI uriWriter) {
+func (s *feedService) serveWith(reqCtx context.Context, w http.ResponseWriter, method string, reqHeader http.Header, target *url.URL, baseURL string, writeURI uriWriter) {
 	logger := loggerFromContext(reqCtx, s.logger)
-	// A timer rather than context.WithTimeout: the deadline has to bound the
-	// fetch and any playlist read, yet stop short of a relayed body, which a
-	// context deadline would cut off mid-movie.
-	fetchCtx, cancel := context.WithCancel(reqCtx)
+	// The deadline has to bound the fetch and any playlist read, yet stop short
+	// of a relayed body, which it would otherwise cut off mid-movie.
+	fetchCtx, deadline, cancel := newFetchDeadline(reqCtx, s.timeout)
 	defer cancel()
-	deadline := time.AfterFunc(s.timeout, cancel)
 
 	resp, err := s.repo.fetchWithRetry(fetchCtx, target.String(), reqHeader)
 	if err != nil {
@@ -770,7 +808,7 @@ func (s *feedService) serveWith(reqCtx context.Context, w http.ResponseWriter, r
 	peeked, _ := buf.Peek(512)
 
 	if shouldRewritePlaylist(target, contentType, peeked) {
-		result, err := s.readAndRewrite(reqCtx, buf, resp.Request.URL, resp.StatusCode, resp.ContentLength, writeURI)
+		result, err := s.readAndRewrite(reqCtx, deadline.reader(buf), resp.Request.URL, resp.StatusCode, resp.ContentLength, writeURI)
 		if err != nil {
 			writeUpstreamError(w, err)
 			return
@@ -779,13 +817,14 @@ func (s *feedService) serveWith(reqCtx context.Context, w http.ResponseWriter, r
 		return
 	}
 
-	deadline.Stop()
+	deadline.stop()
 
 	// A body of known length is finite — an HLS segment or a ranged VOD chunk —
-	// so it is copied once. Only an unbounded body (chunked/EOF-delimited) is a
-	// live stream worth reconnecting to.
+	// so it is copied once, as is a movie or episode however it is framed. Only
+	// another unbounded body (chunked/EOF-delimited) is a live stream worth
+	// reconnecting to.
 	isTS := isTSStream(target, contentType, peeked)
-	live := isTS && resp.ContentLength < 0
+	live := isTS && resp.ContentLength < 0 && !isVODPath(target)
 
 	// A live relay holds one upstream connection open for the viewer's whole
 	// session, unlike a playlist poll or a single segment fetch — so this is
@@ -795,7 +834,10 @@ func (s *feedService) serveWith(reqCtx context.Context, w http.ResponseWriter, r
 	// connection for what the provider sees as the same channel. Checked
 	// before any header is written, since the response is a 409 if the target
 	// is already busy.
-	if live {
+	// A HEAD has no body to relay, so it must neither claim the channel nor
+	// read an unbounded upstream until the client hangs up.
+	head := method == http.MethodHead
+	if live && !head {
 		liveKey := target.String()
 		if !s.liveTargets.acquire(liveKey) {
 			logger.WarnContext(reqCtx, "rejecting duplicate live stream request", "target", s.redactedTarget(target))
@@ -822,6 +864,9 @@ func (s *feedService) serveWith(reqCtx context.Context, w http.ResponseWriter, r
 		}
 	}
 	w.WriteHeader(resp.StatusCode)
+	if head {
+		return
+	}
 
 	if live {
 		if err := s.streamLive(reqCtx, w, withoutRange(reqHeader), target, readCloserWrapper{Reader: buf, Closer: resp.Body}); err != nil {
@@ -841,6 +886,18 @@ func (s *feedService) serveWith(reqCtx context.Context, w http.ResponseWriter, r
 	if _, err := bufferedCopy(w, buf, nil); err != nil {
 		logger.ErrorContext(reqCtx, "proxy copy failed", "error", redactErr(err))
 	}
+}
+
+// bodyDigest identifies the content of one upstream connection.
+type bodyDigest struct {
+	size int64
+	sum  uint64
+}
+
+// isVODPath reports whether an upstream path is an Xtream movie or episode.
+func isVODPath(target *url.URL) bool {
+	first, _, _ := strings.Cut(strings.TrimPrefix(target.Path, "/"), "/")
+	return classifySessionKind(first) == sessionKindVOD
 }
 
 // streamWithReconnect relays a live TS stream, reopening the upstream when it
@@ -869,25 +926,38 @@ func (s *feedService) streamWithReconnect(ctx context.Context, w http.ResponseWr
 	attempts := 0
 	wait := retryDelay
 	var lastChunk []byte
+	var previous bodyDigest
+	hash := new(maphash.Hash)
 
 	for {
-		written, err := bufferedCopy(w, currentBody, &lastChunk)
+		hash.Reset()
+		written, err := bufferedCopy(w, io.TeeReader(currentBody, hash), &lastChunk)
 		if ctx.Err() != nil {
 			return ctx.Err()
+		}
+		// The same bytes twice, each ending cleanly, is a finite file sent
+		// without a length. Every refetch "delivers data", so the retry budget
+		// would never run out.
+		if err == nil && written > 0 {
+			digest := bodyDigest{size: written, sum: hash.Sum64()}
+			if digest == previous {
+				logger.InfoContext(ctx, "raw TS upstream repeated itself, ending stream", "bytes_written", written)
+				return nil
+			}
+			previous = digest
 		}
 		if written > 0 {
 			attempts = 0
 			wait = retryDelay
 		}
 
-		attempts++
-		if attempts > maxReconnects {
+		if attempts >= maxReconnects {
 			return err
 		}
 		if err != nil {
-			logger.WarnContext(ctx, "raw TS disconnected, reconnecting", "attempt", attempts, "max_attempts", maxReconnects, "error", redactErr(err))
+			logger.WarnContext(ctx, "raw TS disconnected, reconnecting", "attempt", attempts+1, "max_attempts", maxReconnects, "error", redactErr(err))
 		} else {
-			logger.InfoContext(ctx, "raw TS upstream ended, reconnecting", "bytes_written", written, "attempt", attempts, "max_attempts", maxReconnects)
+			logger.InfoContext(ctx, "raw TS upstream ended, reconnecting", "bytes_written", written, "attempt", attempts+1, "max_attempts", maxReconnects)
 		}
 
 		currentBody.Close()
@@ -898,14 +968,22 @@ func (s *feedService) streamWithReconnect(ctx context.Context, w http.ResponseWr
 			return werr
 		}
 
-		wait = sleepWithBackoff(ctx, wait)
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-
-		resp, err := s.repo.fetchWithRetry(ctx, target.String(), reqHeader)
-		if err != nil {
-			return err
+		// A refused or reset connection is what an upstream that is briefly
+		// down looks like, so it uses up one attempt rather than the stream.
+		var resp *http.Response
+		for resp == nil {
+			attempts++
+			wait = sleepWithBackoff(ctx, wait)
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			var fetchErr error
+			if resp, fetchErr = s.repo.fetchWithRetry(ctx, target.String(), reqHeader); fetchErr != nil {
+				if attempts >= maxReconnects {
+					return fetchErr
+				}
+				logger.WarnContext(ctx, "raw TS reconnect failed", "attempt", attempts, "max_attempts", maxReconnects, "error", redactErr(fetchErr))
+			}
 		}
 		// Relaying an error page would feed it to the player as video, and its
 		// bytes would reset the reconnect budget above, retrying forever.

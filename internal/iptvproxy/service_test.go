@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -218,25 +219,36 @@ func TestRewritePlaylist(t *testing.T) {
 	assert.Contains(t, targets, "http://upstream.example.com/live/segment2.ts?token=abc")
 }
 
-// TestRewritePlaylist_ForeignHostFoldsOntoUpstream pins the deliberate limit
-// of rebuilding targets from config: a playlist URI pointing somewhere other
-// than the configured upstream is still rewritten (its host must not leak),
-// but resolves back against the upstream host, not the original one. Xtream
-// feeds serve their segments from the upstream host, and pinning it is what
-// makes a /stream request unable to reach any other address at all.
-func TestRewritePlaylist_ForeignHostFoldsOntoUpstream(t *testing.T) {
-	s := newTestService(t, "http://upstream.example.com/get.php")
+// A URI on another host is rewritten like any other (its host must not leak),
+// and the link leads back to that host.
+func TestRewritePlaylist_ForeignHostIsCarriedSealed(t *testing.T) {
+	s := newTestService(t, "http://upstream.example.com/get.php?username=u1&password=p1")
 	srcURL, _ := url.Parse("http://upstream.example.com/live/index.m3u8")
 
-	body := []byte("#EXTM3U\n#EXTINF:10,\nhttp://other.com/segment2.ts\n")
+	body := []byte("#EXTM3U\n#EXTINF:10,\nhttps://other.com:8443/hls/u1/p1/segment2.ts?t=1\n")
 
 	out, err := rewriteBody(s, body, srcURL)
 	require.NoError(t, err)
 	assert.NotContains(t, out, "other.com")
+	assert.NotContains(t, out, "u1")
 
 	targets := resolveStreamLinks(t, s, out)
 	require.Len(t, targets, 1)
-	assert.Equal(t, "http://upstream.example.com/segment2.ts", targets[0])
+	assert.Equal(t, "https://other.com:8443/hls/u1/p1/segment2.ts?t=1", targets[0])
+}
+
+// The sealed origin is good for its own path only, and only for the feed that
+// sealed it.
+func TestStreamTarget_IgnoresMisusedOrigin(t *testing.T) {
+	s := newTestService(t, "http://upstream.example.com/get.php")
+	foreign, _ := url.Parse("http://other.com/a.ts")
+	sealed := originParam + "=" + s.origins.seal(foreign)
+
+	assert.Equal(t, "other.com", s.streamTarget(fallbackStreamPrefix, "a.ts", sealed).Host)
+	assert.Equal(t, "upstream.example.com", s.streamTarget(fallbackStreamPrefix, "b.ts", sealed).Host)
+	assert.Equal(t, "upstream.example.com", s.streamTarget(fallbackStreamPrefix, "a.ts", originParam+"=forged").Host)
+	other := newTestService(t, "http://upstream.example.com/get.php?x=1")
+	assert.Equal(t, "upstream.example.com", other.streamTarget(fallbackStreamPrefix, "a.ts", sealed).Host)
 }
 
 func TestRewritePlaylist_ExcludeGroupPrefixes(t *testing.T) {
@@ -522,13 +534,13 @@ func TestServeWith_RejectsConcurrentLiveStreamToSameTarget(t *testing.T) {
 			<-w.wroteHeader
 			close(firstStarted)
 		}()
-		s.serve(firstCtx, w, http.Header{}, target, "http://proxy.example.com")
+		s.serve(firstCtx, w, http.MethodGet, http.Header{}, target, "http://proxy.example.com")
 	}()
 
 	<-firstStarted
 
 	rec := httptest.NewRecorder()
-	s.serve(context.Background(), rec, http.Header{}, target, "http://proxy.example.com")
+	s.serve(context.Background(), rec, http.MethodGet, http.Header{}, target, "http://proxy.example.com")
 	assert.Equal(t, http.StatusConflict, rec.Code, "a second concurrent request for the same live target must be rejected")
 
 	firstCancel()
@@ -653,7 +665,7 @@ func TestServeWith_RelayOutlivesFetchTimeout(t *testing.T) {
 	target, _ := url.Parse(upstream.URL + "/movie/alice/secret/1.mkv")
 
 	w := httptest.NewRecorder()
-	s.serve(context.Background(), w, http.Header{}, target, "http://proxy.example.com")
+	s.serve(context.Background(), w, http.MethodGet, http.Header{}, target, "http://proxy.example.com")
 
 	assert.Equal(t, strings.Repeat("a", 1024)+"56789", w.Body.String())
 }
@@ -721,7 +733,7 @@ func TestServeWith_ExtensionlessLiveKeepsOneConnection(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 800*time.Millisecond)
 	defer cancel()
 
-	s.serveWith(ctx, httptest.NewRecorder(), http.Header{}, target, "http://proxy", s.writeStreamURI)
+	s.serveWith(ctx, httptest.NewRecorder(), http.MethodGet, http.Header{}, target, "http://proxy", s.writeStreamURI)
 
 	assert.EqualValues(t, 1, hits.Load())
 }
@@ -742,7 +754,108 @@ func TestServeWith_HungUpstreamStillTimesOut(t *testing.T) {
 	target, _ := url.Parse(srv.URL + "/movie/u/p/1.mkv")
 	rec := httptest.NewRecorder()
 
-	s.serveWith(context.Background(), rec, http.Header{}, target, "http://proxy", s.writeStreamURI)
+	s.serveWith(context.Background(), rec, http.MethodGet, http.Header{}, target, "http://proxy", s.writeStreamURI)
 
 	assert.Equal(t, http.StatusBadGateway, rec.Code)
+}
+
+func TestServeWith_HeadOnLiveChannelReturnsWithoutRelaying(t *testing.T) {
+	release := make(chan struct{})
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "video/mp2t")
+		_, _ = w.Write(bytes.Repeat([]byte{0x47}, 1024))
+		w.(http.Flusher).Flush()
+		<-release
+	}))
+	defer upstream.Close()
+	defer close(release)
+
+	s := newTestService(t, upstream.URL+"/get.php")
+	target, _ := url.Parse(upstream.URL + "/live/x.ts")
+
+	s.serve(context.Background(), httptest.NewRecorder(), http.MethodHead, http.Header{}, target, "http://proxy")
+
+	assert.True(t, s.liveTargets.acquire(target.String()))
+}
+
+func TestStreamWithReconnect_RetriesAfterRefusedConnection(t *testing.T) {
+	var hits atomic.Int64
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		// Dropping the connection without a response is an error, not a status.
+		if hits.Add(1) == 1 {
+			conn, _, err := w.(http.Hijacker).Hijack()
+			require.NoError(t, err)
+			_ = conn.(*net.TCPConn).SetLinger(0)
+			_ = conn.Close()
+			return
+		}
+		http.Error(w, "done", http.StatusForbidden)
+	}))
+	defer upstream.Close()
+
+	s := newTestService(t, upstream.URL+"/get.php")
+	target, _ := url.Parse(upstream.URL + "/live/alice/secret/1.ts")
+
+	err := s.streamWithReconnect(context.Background(), httptest.NewRecorder(), http.Header{}, target, io.NopCloser(strings.NewReader("data")))
+
+	require.ErrorContains(t, err, "403")
+	assert.Equal(t, int64(2), hits.Load())
+}
+
+func TestServeWith_FiniteTSWithoutLengthIsNotReplayedForever(t *testing.T) {
+	body := bytes.Repeat([]byte{0x47}, 2048)
+	for path, wantHits := range map[string]int64{"/movie/u/p/1.ts": 1, "/hls/seg.ts": 2} {
+		var hits atomic.Int64
+		upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			hits.Add(1)
+			w.(http.Flusher).Flush() // chunked, so no Content-Length
+			_, _ = w.Write(body)
+		}))
+
+		s := newTestService(t, upstream.URL+"/get.php")
+		target, _ := url.Parse(upstream.URL + path)
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		s.serve(ctx, httptest.NewRecorder(), http.MethodGet, http.Header{}, target, "http://proxy")
+
+		assert.NoError(t, ctx.Err(), path)
+		assert.Equal(t, wantHits, hits.Load(), path)
+		cancel()
+		upstream.Close()
+	}
+}
+
+func TestRewritePlaylist_HidesUpstreamInHeaderAttributes(t *testing.T) {
+	s := newTestService(t, "http://upstream.example.com/get.php?username=u1&password=p1")
+	srcURL, _ := url.Parse("http://upstream.example.com/get.php")
+
+	body := []byte(`#EXTM3U url-tvg="http://upstream.example.com/xmltv.php?username=u1&password=p1,https://public.example/guide.xml" x-tvg-url=http://upstream.example.com/other.xml
+#EXTINF:-1 tvg-logo="http://upstream.example.com/logo.png",News
+#EXTVLCOPT:http-referrer=http://cdn.example/u1/p1/page
+#EXTINF:-1 tvg-logo=http://public.example/logo.png,Sports
+http://upstream.example.com/live/u1/p1/1.ts
+`)
+
+	out, err := rewriteBody(s, body, srcURL)
+	require.NoError(t, err)
+	for _, leak := range []string{"upstream.example.com", "u1", "p1", "cdn.example"} {
+		assert.NotContains(t, out, leak)
+	}
+	assert.Contains(t, out, "/epg?password=secret&username=alice,https://public.example/guide.xml\"")
+	assert.Contains(t, out, "tvg-logo=http://public.example/logo.png,Sports")
+	assert.Contains(t, out, "\",News")
+
+	view := swapLinkCredentials(strings.SplitN(out, "\n", 2)[0], s.creds, Credentials{Username: "viewer", Password: "vpw"})
+	assert.Contains(t, view, "/epg?password=vpw&username=viewer,https://public.example/guide.xml")
+	assert.NotContains(t, view, "alice")
+	assert.NotContains(t, view, "secret")
+}
+
+func TestRewritePlaylist_SameHostOtherPortUsesConfiguredOrigin(t *testing.T) {
+	s := newTestService(t, "http://upstream.example.com:8080/get.php?username=u1&password=p1")
+	srcURL, _ := url.Parse("http://upstream.example.com:8080/get.php")
+
+	out, err := rewriteBody(s, []byte("#EXTM3U\n#EXTINF:-1,A\nhttp://upstream.example.com:80/u1/p1/1\n"), srcURL)
+	require.NoError(t, err)
+	assert.NotContains(t, out, originParam)
+	assert.Equal(t, []string{"http://upstream.example.com:8080/u1/p1/1"}, resolveStreamLinks(t, s, out))
 }

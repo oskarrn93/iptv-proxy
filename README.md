@@ -57,7 +57,7 @@ Each feed's `username` must be unique across the file. Set the environment varia
 | --- | --- |
 | M3U URL | `http://<host>:58033/playlist.m3u8?username=<username>&password=<password>` |
 | Xtream login | Server `http://<host>:58033`, with `<username>` and `<password>` |
-| EPG (XMLTV) URL | `http://<host>:58033/epg?username=<username>&password=<password>` |
+| EPG (XMLTV) URL | `http://<host>:58033/epg?username=<username>&password=<password>` (also at `/xmltv.php`) |
 
 HTTP Basic Auth also works in place of the query parameters.
 

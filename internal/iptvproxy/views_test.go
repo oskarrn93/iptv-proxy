@@ -137,3 +137,14 @@ func TestViewStore_Match(t *testing.T) {
 	assert.Nil(t, m)
 	assert.Nil(t, c)
 }
+
+func TestViewStore_CreateRefusesExistingName(t *testing.T) {
+	s, _ := testViewStore(t)
+	require.NoError(t, s.Create(testView("v", "one")))
+
+	require.ErrorIs(t, s.Create(testView("v", "two")), errViewInvalid)
+
+	got, err := s.Get("v")
+	require.NoError(t, err)
+	assert.Equal(t, "one", got.Username)
+}

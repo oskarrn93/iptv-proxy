@@ -180,3 +180,17 @@ func TestAdminOnly_RejectsCrossSiteWrites(t *testing.T) {
 		})
 	}
 }
+
+func TestClientAddr_ReadsEveryForwardedForLine(t *testing.T) {
+	policy, err := newTrustPolicy([]string{"10.0.0.0/8"}, nil)
+	require.NoError(t, err)
+	r := httptest.NewRequest(http.MethodGet, "/admin", nil)
+	r.RemoteAddr = "10.0.0.1:1234"
+	r.Header.Add("X-Forwarded-For", "192.168.1.5")
+	r.Header.Add("X-Forwarded-For", "203.0.113.9")
+
+	addr, ok := policy.clientAddr(r)
+
+	require.True(t, ok)
+	assert.Equal(t, "203.0.113.9", addr.String())
+}

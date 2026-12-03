@@ -76,6 +76,11 @@ func (sh share) openRef(ref string) (*url.URL, error) {
 func newShareAEAD() cipher.AEAD {
 	key := make([]byte, 32)
 	rand.Read(key)
+	return newAEAD(key)
+}
+
+// newAEAD returns AES-256-GCM under a 32-byte key.
+func newAEAD(key []byte) cipher.AEAD {
 	block, err := aes.NewCipher(key)
 	if err != nil {
 		panic("iptvproxy: aes.NewCipher: " + err.Error())

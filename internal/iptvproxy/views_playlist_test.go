@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -74,8 +75,11 @@ func TestView_PlaylistFiltersAndRewritesCredentials(t *testing.T) {
 	assert.NotContains(t, body, "101.ts", "an excluded entry's link goes with it")
 	assert.Contains(t, body, "/live/viewer/vpw/102.ts")
 
+	// The sealed origin is ciphertext that differs per run (the fake upstream's
+	// port keys it) and can spell a short credential by chance.
+	visible := regexp.MustCompile(originParam+`=[A-Za-z0-9_-]+`).ReplaceAllString(body, originParam)
 	for _, leak := range []string{"alice", "secret", "u1", "p1", "up.example", "\x00"} {
-		assert.NotContains(t, body, leak)
+		assert.NotContains(t, visible, leak)
 	}
 }
 
@@ -155,4 +159,59 @@ func TestView_NestedPlaylistLinksCarryTheViewsCredentials(t *testing.T) {
 	for _, leak := range []string{"alice", "secret", "u1", "p1"} {
 		assert.NotContains(t, rec.Body.String(), leak)
 	}
+}
+
+func TestView_StreamRejectsRespelledChannelLinks(t *testing.T) {
+	p, _ := newViewProxy(t, curation.Rules{Exclude: []curation.Pattern{{Field: curation.FieldName, Regex: "ESPN"}}})
+
+	for _, target := range []string{
+		"/live/viewer/vpw/103.ts",
+		"/live/viewer/vpw/103.ts/",
+		"/live/viewer/vpw/%2F103.ts",
+		"/live/viewer/vpw/x%2F..%2F103.ts",
+		"/live/viewer/vpw/103.ts%2Fx",
+		"/hls/viewer/vpw/x%2F..%2F..%2Flive%2F103.ts",
+		"/hls/viewer/vpw/a%5C103.ts",
+	} {
+		assert.Equal(t, http.StatusNotFound, get(p, target).Code, target)
+	}
+	assert.Equal(t, http.StatusOK, get(p, "/hls/viewer/vpw/token/seg1.ts").Code)
+}
+
+func TestView_StreamRestoresViewCredentials(t *testing.T) {
+	p, _ := newViewProxy(t, curation.Rules{Exclude: []curation.Pattern{{Field: curation.FieldName, Regex: "ESPN"}}})
+	var got []string
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/get.php" {
+			io.WriteString(w, viewTestPlaylist)
+			return
+		}
+		got = append(got, r.URL.RequestURI())
+		io.WriteString(w, "bytes")
+	}))
+	t.Cleanup(upstream.Close)
+	p.feeds[0] = newTestService(t, upstream.URL+"/get.php?username=u1&password=p1")
+
+	require.Equal(t, http.StatusOK, get(p, "/hls/viewer/vpw/seg1.ts?username=viewer&password=vpw").Code)
+	require.Equal(t, http.StatusOK, get(p, "/stream/viewer/vpw/hls/viewer/vpw/seg2.ts").Code)
+	assert.Equal(t, []string{"/hls/u1/p1/seg1.ts?password=p1&username=u1", "/hls/u1/p1/seg2.ts"}, got)
+
+	for _, target := range []string{
+		"/stream/viewer/vpw/live/viewer/vpw/103.ts",
+		"/stream/viewer/vpw/viewer/vpw/103",
+		"/stream/viewer/vpw/get.php?username=viewer&password=vpw",
+		"/stream/viewer/vpw/streaming/clients_live.php?username=viewer&password=vpw&stream=103",
+	} {
+		assert.Equal(t, http.StatusNotFound, get(p, target).Code, target)
+	}
+}
+
+func TestSwapLinkCredentials_Commas(t *testing.T) {
+	feed, view := Credentials{Username: "alice", Password: "secret"}, Credentials{Username: "v", Password: "w"}
+	link := baseURLPlaceholder + "/hls/alice/secret/"
+	swapped := baseURLPlaceholder + "/hls/v/w/"
+
+	assert.Equal(t, swapped+"a,b/w/s.ts", swapLinkCredentials(link+"a,b/secret/s.ts", feed, view))
+	assert.Equal(t, "x="+swapped+"l.png?k=1,My, Name", swapLinkCredentials("x="+link+"l.png?k=1,My, Name", feed, view))
+	assert.Equal(t, `"`+swapped+"a,"+swapped+`b"`, swapLinkCredentials(`"`+link+"a,"+link+`b"`, feed, view))
 }

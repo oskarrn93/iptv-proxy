@@ -99,6 +99,8 @@ func (p *Proxy) Mux() *http.ServeMux {
 	mux.HandleFunc("/playlist.m3u8", p.withRequestLogger(p.handlePlaylist))
 	mux.HandleFunc("/", p.withRequestLogger(p.handlePlaylist))
 	mux.HandleFunc("/epg", p.withRequestLogger(p.handleEPG))
+	// Where Xtream apps look for the guide.
+	mux.HandleFunc("/xmltv.php", p.withRequestLogger(p.handleEPG))
 	mux.HandleFunc("/player_api.php", p.withRequestLogger(p.handleXtreamAPI))
 	mux.HandleFunc("/panel_api.php", p.withRequestLogger(p.handleXtreamAPI))
 	mux.HandleFunc("/share/{token}", p.withRequestLogger(p.handleShare))
@@ -121,6 +123,9 @@ func (p *Proxy) Mux() *http.ServeMux {
 	admin("POST /admin/views/toggle", p.requireViews(p.handleAdminViewToggle))
 	admin("DELETE /admin/views/{name}", p.requireViews(p.handleAdminViewDelete))
 	mux.HandleFunc("/{prefix}/{username}/{password}/{rest...}", p.withRequestLogger(p.handleStream))
+	// Xtream's short live form, /<username>/<password>/<id>. Without its own
+	// route the pattern above redirects it and reads every field one off.
+	mux.HandleFunc("/{username}/{password}/{file}", p.withRequestLogger(p.handleShortStream))
 	mux.HandleFunc("/health", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Cache-Control", "no-store, max-age=0")
 		w.WriteHeader(http.StatusOK)
@@ -355,16 +360,8 @@ func (p *Proxy) handleStream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	prefix := r.PathValue("prefix")
-	if v != nil && !p.viewMayStream(r, f, v, prefix) {
-		http.Error(w, "not found", http.StatusNotFound)
-		return
-	}
-	target := f.streamTarget(prefix, r.PathValue("rest"), r.URL.RawQuery)
-
-	kind := classifySessionKind(prefix)
-	f.metrics.sessionStarted(kind)
-	defer f.metrics.sessionEnded(kind)
+	prefix, rest := r.PathValue("prefix"), r.PathValue("rest")
+	target := f.streamTarget(prefix, rest, r.URL.RawQuery)
 
 	// Nested playlist links are written with the serving feedService's
 	// credentials, so a view must serve as itself or it would hand its client
@@ -372,10 +369,37 @@ func (p *Proxy) handleStream(w http.ResponseWriter, r *http.Request) {
 	svc := f
 	if v != nil {
 		svc = f.forView(v.Credentials)
+		// The view's links carry its credentials wherever the feed's stood,
+		// so those are what has to be swapped for the upstream's.
+		builder := f
+		if f.upstreamCreds != (Credentials{}) {
+			builder = svc
+		}
+		viewTarget := builder.streamTarget(prefix, rest, r.URL.RawQuery)
+		// Swapping upstream credentials in beyond the usual slot must not
+		// open an API endpoint (get.php and the like answer unfiltered).
+		restored := viewTarget.String() != target.String()
+		target = viewTarget
+		if (restored && isScriptPath(target.Path)) || !p.viewMayStream(r, f, v, builder, target) {
+			http.Error(w, "not found", http.StatusNotFound)
+			return
+		}
 	}
+
+	kind := classifySessionKind(prefix)
+	f.metrics.sessionStarted(kind)
+	defer f.metrics.sessionEnded(kind)
+
 	f.instrument(routeStream, requestHost(r), w, func(w http.ResponseWriter) {
-		svc.serve(r.Context(), w, r.Header, target, requestBaseURL(r))
+		svc.serve(r.Context(), w, r.Method, r.Header, target, requestBaseURL(r))
 	})
+}
+
+// handleShortStream serves a live link that has no type segment.
+func (p *Proxy) handleShortStream(w http.ResponseWriter, r *http.Request) {
+	r.SetPathValue("prefix", bareCredsStreamPrefix)
+	r.SetPathValue("rest", r.PathValue("file"))
+	p.handleStream(w, r)
 }
 
 // handleShare serves a temporary, token-scoped share created by
@@ -384,8 +408,8 @@ func (p *Proxy) handleStream(w http.ResponseWriter, r *http.Request) {
 // unknown token gets the same 404 as one that never existed. A nested
 // playlist URI arrives as an encrypted ref (see shareURIWriter) that only
 // this share's key opens, so a viewer can neither read the upstream URL (and
-// the credentials in it) nor forge a ref to some other path; the decrypted
-// URL is still held to the share's own upstream scheme and host.
+// the credentials in it) nor forge a ref; whatever host it names, the upstream
+// playlist is what named it.
 func (p *Proxy) handleShare(w http.ResponseWriter, r *http.Request) {
 	token := r.PathValue("token")
 	sh, ok := p.shares.lookup(token)
@@ -397,7 +421,7 @@ func (p *Proxy) handleShare(w http.ResponseWriter, r *http.Request) {
 	target := sh.target
 	if ref := r.URL.Query().Get("ref"); ref != "" {
 		u, err := sh.openRef(ref)
-		if err != nil || u.Scheme != sh.target.Scheme || u.Host != sh.target.Host {
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
 			http.Error(w, "bad ref param", http.StatusBadRequest)
 			return
 		}
@@ -410,7 +434,7 @@ func (p *Proxy) handleShare(w http.ResponseWriter, r *http.Request) {
 	sh.feed.instrument(routeShare, requestHost(r), w, func(w http.ResponseWriter) {
 		loggerFromContext(r.Context(), sh.feed.logger).InfoContext(r.Context(), "share request",
 			"feed", sh.feed.name, "method", r.Method, "remote_addr", r.RemoteAddr, "host", requestHost(r))
-		sh.feed.serveWith(r.Context(), w, r.Header, target, requestBaseURL(r), shareURIWriter(token, sh))
+		sh.feed.serveWith(r.Context(), w, r.Method, r.Header, target, requestBaseURL(r), shareURIWriter(token, sh))
 	})
 }
 

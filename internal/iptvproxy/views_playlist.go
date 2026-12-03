@@ -76,6 +76,13 @@ func swapLinkCredentials(line string, from, to Credentials) string {
 		if !found {
 			return out.String()
 		}
+		if strings.HasPrefix(after, epgLinkPrefix[1:]) {
+			end := linkEnd(after)
+			_, query := swap.apply("", after[len(epgLinkPrefix)-1:end])
+			out.WriteString(baseURLPlaceholder + epgLinkPrefix + query)
+			line = after[end:]
+			continue
+		}
 		out.WriteString(baseURLPlaceholder + "/")
 		prefix, tail, ok := strings.Cut(after, "/")
 		if !ok {
@@ -90,10 +97,7 @@ func swapLinkCredentials(line string, from, to Credentials) string {
 		}
 		out.WriteString(to.Username + "/" + to.Password + "/")
 
-		end := strings.IndexAny(rest, "\"' \t\x00")
-		if end < 0 {
-			end = len(rest)
-		}
+		end := linkEnd(rest)
 		linkPath, linkQuery, _ := strings.Cut(rest[:end], "?")
 		linkPath, linkQuery = swap.apply(linkPath, linkQuery)
 		out.WriteString(linkPath)
@@ -102,6 +106,22 @@ func swapLinkCredentials(line string, from, to Credentials) string {
 		}
 		line = rest[end:]
 	}
+}
+
+// linkEnd is where the link starting s stops, on a line that may go on. A
+// comma may belong to a path, but in a rewritten query it separates list items
+// or starts an #EXTINF name.
+func linkEnd(s string) int {
+	end := strings.IndexAny(s, "\"' \t\x00")
+	if end < 0 {
+		end = len(s)
+	}
+	if q := strings.IndexByte(s[:end], '?'); q >= 0 {
+		if comma := strings.IndexByte(s[q:end], ','); comma >= 0 {
+			end = q + comma
+		}
+	}
+	return len(strings.TrimRight(s[:end], ","))
 }
 
 // buildViewPlaylist filters body (a feed's rewritten playlist) down to what m
@@ -134,7 +154,9 @@ func buildViewPlaylist(body string, m *curation.Matcher, feed, view Credentials)
 			pending = append(pending, line)
 		case pending != nil:
 			ok := m.Allow(curation.ParseEntry(extinf, trimmed))
-			if prefix, rest, isLink := linkParts(trimmed); isLink {
+			// Keyed as the view sees the link, which is how it comes back.
+			swapped := swapLinkCredentials(line, feed, view)
+			if prefix, rest, isLink := linkParts(swapped); isLink {
 				if unescaped, err := url.PathUnescape(rest); err == nil {
 					rest = unescaped
 				}
@@ -145,7 +167,8 @@ func buildViewPlaylist(body string, m *curation.Matcher, feed, view Credentials)
 				for _, p := range pending {
 					writeLine(p)
 				}
-				writeLine(line)
+				out.WriteString(swapped)
+				out.WriteByte('\n')
 			}
 			pending = nil
 		default:
@@ -192,12 +215,31 @@ func (p *Proxy) serveViewPlaylist(ctx context.Context, w http.ResponseWriter, he
 	writePlaylistResponse(w, playlistFetchResult{body: vp.body, status: result.status}, baseURL)
 }
 
-// viewMayStream reports whether the view may play the stream link r asks for.
-// A live channel the view's rules exclude, or the playlist doesn't list, is
-// refused, so guessing or remembering its URL gets a view nowhere. Links that
-// aren't live channel forms (HLS segments, sub-playlists) pass: they belong to
-// a channel the view already reached.
-func (p *Proxy) viewMayStream(r *http.Request, f *feedService, v *resolvedView, prefix string) bool {
+// plainPath reports whether rest has no segment an upstream might normalize
+// away, turning an unrecognized spelling back into a channel link.
+func plainPath(rest string) bool {
+	for segment := range strings.SplitSeq(rest, "/") {
+		if segment == "" || segment == "." || segment == ".." || strings.Contains(segment, `\`) {
+			return false
+		}
+	}
+	return true
+}
+
+// isScriptPath reports whether any segment of path names a PHP script.
+func isScriptPath(path string) bool {
+	return strings.Contains(strings.ToLower(path)+"/", ".php/")
+}
+
+// viewMayStream reports whether the view may fetch target, which builder
+// rebuilt from the view's request. The check runs on the upstream path rather
+// than the request's, so no spelling of a link (say, a whole live path carried
+// under the fallback prefix) shows the check one thing and the upstream
+// another. A live channel the view's rules exclude, or the playlist doesn't
+// list, is refused, so guessing or remembering its URL gets a view nowhere, as
+// is any unlisted shape under a live prefix. Other links (HLS segments,
+// sub-playlists) pass: they belong to a channel the view already reached.
+func (p *Proxy) viewMayStream(r *http.Request, f *feedService, v *resolvedView, builder *feedService, target *url.URL) bool {
 	// Debug: this runs for every stream and segment request a view makes.
 	result, err := f.getPlaylistLogged(r.Context(), r.Header, slog.LevelDebug)
 	if err != nil {
@@ -206,11 +248,14 @@ func (p *Proxy) viewMayStream(r *http.Request, f *feedService, v *resolvedView, 
 		return false
 	}
 	vp := v.playlist(f, result.body)
-	key, isChannel := streamKey(prefix, r.PathValue("rest"))
+	path, _ := builder.hideCredentials().apply(target.Path, "")
+	prefix, rest := streamURIPathParts(path, builder.creds)
+	key, isChannel := streamKey(prefix, rest)
 	if allowed, listed := vp.channels[key]; listed {
 		return allowed
 	}
 	// A live channel the playlist doesn't list (say, one the feed's
 	// exclude_group_prefixes dropped) isn't one the view's rules ever allowed.
-	return !isChannel
+	livePrefix := classifySessionKind(prefix) == sessionKindLive || prefix == "timeshift"
+	return !isChannel && !livePrefix && plainPath(strings.TrimPrefix(target.Path, "/"))
 }
