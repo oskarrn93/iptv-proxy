@@ -89,6 +89,32 @@ func TestHandleXtreamAPI_RewritesDirectSourceURL(t *testing.T) {
 	assert.NotContains(t, body, upstream.URL)
 }
 
+func TestHandleXtreamAPI_RewritesURLsThatRevealUpstream(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`[{
+			"other_port": "http://127.0.0.1:1/movie/xtreamuser/xtreampass/1.mkv",
+			"other_host": "HTTP://cdn.example.net/movie/xtreamuser/xtreampass/2.mkv",
+			"logo": "http://cdn.example.net/logo.png"
+		}]`))
+	}))
+	defer upstream.Close()
+
+	p := newTestProxy(t, upstream.URL+"/get.php?username=xtreamuser&password=xtreampass")
+
+	req := httptest.NewRequest(http.MethodGet, "/player_api.php?username=alice&password=secret&action=get_vod_streams", nil)
+	req.Host = "iptv.example.com"
+	rec := httptest.NewRecorder()
+	p.handleXtreamAPI(rec, req)
+
+	require.Equal(t, http.StatusOK, rec.Code)
+	body := rec.Body.String()
+	assert.Contains(t, body, "http://iptv.example.com/movie/alice/secret/1.mkv")
+	assert.Contains(t, body, "http://iptv.example.com/movie/alice/secret/2.mkv?"+originParam+"=")
+	assert.Contains(t, body, "http://cdn.example.net/logo.png")
+	assert.NotContains(t, body, "xtreamuser")
+	assert.NotContains(t, body, "xtreampass")
+}
+
 // TestHandleXtreamAPI_PassesThroughNonJSON checks that a non-JSON upstream
 // response (an error page, a misconfigured upstream) is forwarded as-is
 // rather than dropped.
