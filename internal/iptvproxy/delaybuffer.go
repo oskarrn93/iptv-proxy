@@ -93,7 +93,7 @@ func (dr *delayedReader) pump(src io.Reader) {
 	buf := make([]byte, bufferSize)
 	for {
 		n, err := src.Read(buf)
-		if n > 0 && !dr.push(delayChunk{data: bytes.Clone(buf[:n]), at: time.Now()}) {
+		if n > 0 && !dr.push(delayChunk{data: buf[:n], at: time.Now()}) {
 			return
 		}
 		if err != nil {
@@ -103,14 +103,13 @@ func (dr *delayedReader) pump(src io.Reader) {
 	}
 }
 
-// push queues c, waiting while the buffer is full. It reports false if ctx
-// ended first.
+// push queues a copy of c, waiting while the buffer is full. It reports false
+// if ctx ended first.
 func (dr *delayedReader) push(c delayChunk) bool {
 	for {
 		dr.mu.Lock()
 		if dr.queued < dr.limit {
 			dr.enqueueLocked(c)
-			dr.queued += len(c.data)
 			dr.mu.Unlock()
 			signal(dr.added)
 			return true
@@ -127,13 +126,15 @@ func (dr *delayedReader) push(c delayChunk) bool {
 // enqueueLocked merges c into the newest chunk when they arrived together, so a
 // stream delivered in tiny reads doesn't cost an entry per read.
 func (dr *delayedReader) enqueueLocked(c delayChunk) {
+	dr.queued += len(c.data)
 	if n := len(dr.queue); n > 0 && c.err == nil {
 		last := &dr.queue[n-1]
-		if last.err == nil && len(last.data)+len(c.data) <= bufferSize && c.at.Sub(last.at) < coalesceWindow {
+		if len(last.data)+len(c.data) <= bufferSize && c.at.Sub(last.at) < coalesceWindow {
 			last.data = append(last.data, c.data...)
 			return
 		}
 	}
+	c.data = bytes.Clone(c.data)
 	dr.queue = append(dr.queue, c)
 }
 

@@ -3,7 +3,9 @@ package iptvproxy
 import (
 	"context"
 	"io"
+	"strings"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -93,23 +95,12 @@ func (r *blockingReader) Read([]byte) (int, error) {
 	select {}
 }
 
-type tinyReader struct{ remaining int }
-
-func (r *tinyReader) Read(p []byte) (int, error) {
-	if r.remaining == 0 {
-		return 0, io.EOF
-	}
-	r.remaining--
-	p[0] = 'x'
-	return 1, nil
-}
-
 // Capacity is a byte count, so a flood of tiny reads must all be taken from
 // upstream without waiting for the delay to pass.
 func TestDelayedReader_SmallReadsDoNotFillTheBuffer(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	dr := newDelayedReader(ctx, &tinyReader{remaining: 20000}, time.Hour)
+	dr := newDelayedReader(ctx, iotest.OneByteReader(strings.NewReader(strings.Repeat("x", 20000))), time.Hour)
 
 	assert.Eventually(t, func() bool {
 		dr.mu.Lock()
