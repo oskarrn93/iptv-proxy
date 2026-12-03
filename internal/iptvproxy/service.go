@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"hash/maphash"
 	"io"
 	"log/slog"
 	"net/http"
@@ -782,10 +783,11 @@ func (s *feedService) serveWith(reqCtx context.Context, w http.ResponseWriter, m
 	deadline.Stop()
 
 	// A body of known length is finite — an HLS segment or a ranged VOD chunk —
-	// so it is copied once. Only an unbounded body (chunked/EOF-delimited) is a
-	// live stream worth reconnecting to.
+	// so it is copied once, as is a movie or episode however it is framed. Only
+	// another unbounded body (chunked/EOF-delimited) is a live stream worth
+	// reconnecting to.
 	isTS := isTSStream(target, contentType, peeked)
-	live := isTS && resp.ContentLength < 0
+	live := isTS && resp.ContentLength < 0 && !isVODPath(target)
 
 	// A live relay holds one upstream connection open for the viewer's whole
 	// session, unlike a playlist poll or a single segment fetch — so this is
@@ -849,6 +851,18 @@ func (s *feedService) serveWith(reqCtx context.Context, w http.ResponseWriter, m
 	}
 }
 
+// bodyDigest identifies the content of one upstream connection.
+type bodyDigest struct {
+	size int64
+	sum  uint64
+}
+
+// isVODPath reports whether an upstream path is an Xtream movie or episode.
+func isVODPath(target *url.URL) bool {
+	first, _, _ := strings.Cut(strings.TrimPrefix(target.Path, "/"), "/")
+	return classifySessionKind(first) == sessionKindVOD
+}
+
 // streamWithReconnect relays a live TS stream, reopening the upstream when it
 // drops. A clean EOF counts against the reconnect budget just as an error
 // does: an upstream that has ended returns EOF immediately, and without
@@ -875,11 +889,25 @@ func (s *feedService) streamWithReconnect(ctx context.Context, w http.ResponseWr
 	attempts := 0
 	wait := retryDelay
 	var lastChunk []byte
+	var previous bodyDigest
+	hash := new(maphash.Hash)
 
 	for {
-		written, err := bufferedCopy(w, currentBody, &lastChunk)
+		hash.Reset()
+		written, err := bufferedCopy(w, io.TeeReader(currentBody, hash), &lastChunk)
 		if ctx.Err() != nil {
 			return ctx.Err()
+		}
+		// The same bytes twice, each ending cleanly, is a finite file sent
+		// without a length. Every refetch "delivers data", so the retry budget
+		// would never run out.
+		if err == nil && written > 0 {
+			digest := bodyDigest{size: written, sum: hash.Sum64()}
+			if digest == previous {
+				logger.InfoContext(ctx, "raw TS upstream repeated itself, ending stream", "bytes_written", written)
+				return nil
+			}
+			previous = digest
 		}
 		if written > 0 {
 			attempts = 0

@@ -790,3 +790,25 @@ func TestStreamWithReconnect_RetriesAfterRefusedConnection(t *testing.T) {
 	require.ErrorContains(t, err, "403")
 	assert.Equal(t, int64(2), hits.Load())
 }
+
+func TestServeWith_FiniteTSWithoutLengthIsNotReplayedForever(t *testing.T) {
+	body := bytes.Repeat([]byte{0x47}, 2048)
+	for path, wantHits := range map[string]int64{"/movie/u/p/1.ts": 1, "/hls/seg.ts": 2} {
+		var hits atomic.Int64
+		upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			hits.Add(1)
+			w.(http.Flusher).Flush() // chunked, so no Content-Length
+			_, _ = w.Write(body)
+		}))
+
+		s := newTestService(t, upstream.URL+"/get.php")
+		target, _ := url.Parse(upstream.URL + path)
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		s.serve(ctx, httptest.NewRecorder(), http.MethodGet, http.Header{}, target, "http://proxy")
+
+		assert.NoError(t, ctx.Err(), path)
+		assert.Equal(t, wantHits, hits.Load(), path)
+		cancel()
+		upstream.Close()
+	}
+}
