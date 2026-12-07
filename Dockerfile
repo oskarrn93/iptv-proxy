@@ -12,7 +12,7 @@ COPY internal ./internal
 # most of the binary's size and is of no use in the runtime image.
 RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -ldflags="-s -w" -o /iptv-proxy ./cmd/iptv-proxy
 
-FROM alpine:3.24
+FROM alpine:3.25
 RUN apk add --no-cache ca-certificates
 COPY --from=build /iptv-proxy /iptv-proxy
 # Unprivileged by default. If config.yaml is mounted with mode 600, override
