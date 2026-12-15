@@ -15,7 +15,7 @@ jobs:
   release:
     permissions:
       contents: write
-    uses: oskarrn93/github-actions/.github/workflows/semver-release.yml@e47e3cc97693c6043109525db91f5d2646963f2f # v1
+    uses: oskarrn93/github-actions/.github/workflows/semver-release.yml@b27ba410b1a872bce7f35c4f6e02be8fe04646b6 # v1
     with:
       dry-run: ${{ inputs.dry-run }}
       client-id: ${{ vars.APP_CLIENT_ID }}
