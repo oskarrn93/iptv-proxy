@@ -86,7 +86,7 @@ func TestFilterLiveStreams_NumAgreesAcrossCategoryListings(t *testing.T) {
 	}, category)
 }
 
-func TestHDHRChannels_ViewOrderKeepsNumbers(t *testing.T) {
+func TestOrderLineup(t *testing.T) {
 	const feed = "#EXTM3U\n" +
 		"#EXTINF:-1 tvg-chno=\"5\" tvg-id=\"x\",A\n" + baseURLPlaceholder + "/live/alice/secret/1.ts\n" +
 		"#EXTINF:-1 tvg-chno=\"5\" tvg-id=\"x\",B\n" + baseURLPlaceholder + "/live/alice/secret/2.ts\n"
@@ -97,7 +97,10 @@ func TestHDHRChannels_ViewOrderKeepsNumbers(t *testing.T) {
 
 	require.Len(t, channels, 2)
 	assert.Equal(t, "5", channels[0].number, "the feed's first keeps the contested number")
-	assert.Less(t, m.Rank(channels[1].entry), m.Rank(channels[0].entry), "variants sharing a tvg-id are placed separately")
+	orderLineup(m, channels)
+	assert.Equal(t, "B", channels[0].entry.Name, "variants sharing a tvg-id are placed separately")
+	assert.Equal(t, "1", channels[0].number)
+	assert.Equal(t, "100005", channels[1].number, "an unplaced channel keeps its own, above a fixed base")
 }
 
 func TestAdminViews_PreviewFiltersAndNamesTheRule(t *testing.T) {

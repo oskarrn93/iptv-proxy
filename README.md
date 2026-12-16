@@ -73,7 +73,7 @@ Each feed or view can be added to Plex as a network tuner (HDHomeRun). In **Sett
 
 - Use a view: Plex copes badly with more than a few hundred channels.
 - The lineup holds live channels only, and streams must be MPEG-TS (`output=ts` on an Xtream `upstream_url`).
-- A channel's number is its `tvg-chno`, else its stream id, else one derived from its name and `tvg-id`, so it stays put when the playlist changes.
+- A channel's number is its `tvg-chno`, else its stream id, else one derived from its name and `tvg-id`, so it stays put when the playlist changes. A view with a saved order instead numbers placed channels by their position in it, and adds 100000 to the others' own numbers, so editing the order doesn't renumber them.
 - The guide is the upstream's, cut down to the lineup and matched on `tvg-id`. Channels it has no programmes for (including those without a `tvg-id`) get 4-hour placeholders titled with the channel name, a week ahead, so Plex can still enable them.
 - `tuner_count` on a feed sets how many streams Plex may open at once per tuner (default 1). The feed and each of its views are separate tuners, and the proxy doesn't cap the total, so keep the sum within your provider's connection limit.
 
@@ -146,7 +146,7 @@ views_file: /data/views.json
 ![Views page with the view list and the editor](docs/screenshots/admin-views.png)
 
 - **Rules:** regexes on channel name, group or `tvg-id` to include or exclude, plus channels you pin (always shown) or block (never shown). Blocked beats pinned beats exclude beats include.
-- **Order:** drag channels in the editor's preview (or use the arrow buttons) to put them in your own order, then save. Channels you haven't placed follow in the feed's order. Variants sharing a `tvg-id` are placed one by one (the Order box lists stream ids). It applies to the M3U playlist and `player_api.php` live streams; HDHomeRun channel numbers don't change.
+- **Order:** drag channels in the editor's preview (or use the arrow buttons) to put them in your own order, then save. Channels you haven't placed follow in the feed's order. Variants sharing a `tvg-id` are placed one by one (the Order box lists stream ids). It applies to the M3U playlist and `player_api.php` live streams. In Plex, which sorts by channel number, saving a view's first order renumbers every channel and later edits can renumber placed ones, so refresh the guide and check the channel mapping and recordings afterwards.
 - **Preview:** shows each channel with the rule that included or excluded it; **Show** narrows the list to one or the other.
 - **Re-matching:** rules are stored, not their results. When the upstream playlist changes, the view follows. The editor's preview flags pins and blocks that no longer match any channel.
 - **Where it applies:** the M3U playlist, `player_api.php` live streams and categories, and stream playback (a view can't play a channel it doesn't list). VOD, series and the EPG are not filtered.
