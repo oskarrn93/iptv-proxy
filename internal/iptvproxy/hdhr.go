@@ -22,7 +22,7 @@ import (
 	"github.com/oskarrn93/iptv-proxy/internal/iptvproxy/curation"
 )
 
-const defaultTunerCount = 2
+const defaultTunerCount = 1
 
 var tvgChnoPattern = regexp.MustCompile(`(?i)tvg-chno="(\d+(?:\.\d+)?)"`)
 
