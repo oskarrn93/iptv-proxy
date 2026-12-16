@@ -66,18 +66,23 @@
 {{define "view-lists"}}<label for="view-pinned">Pinned <small>(always shown)</small></label>
 <textarea id="view-pinned" name="pinned" rows="3">{{.Pinned}}</textarea>
 <label for="view-blocked">Blocked <small>(never shown)</small></label>
-<textarea id="view-blocked" name="blocked" rows="3">{{.Blocked}}</textarea>{{end}}
+<textarea id="view-blocked" name="blocked" rows="3">{{.Blocked}}</textarea>
+<label for="view-order">Order <small>(listed channels come first; drag rows in the preview, or clear to use the feed's order)</small></label>
+<textarea id="view-order" name="order" rows="3">{{.Order}}</textarea>{{end}}
 
 {{define "view-preview"}}{{if .Error}}<p class="error">{{.Error}}</p>{{else}}
 <p><strong>{{.Allowed}}</strong> of {{.Total}} channels shown to this view.</p>
 {{if .Orphans}}<p>Rules matching no channel in the current playlist: {{range .Orphans}}<code>{{.}}</code> {{end}}</p>{{end}}
 <table>
   <thead><tr><th></th><th>channel</th><th>group</th><th></th></tr></thead>
-  <tbody>{{range .Rows}}<tr>
+  <tbody>{{range .Rows}}<tr{{if .Allowed}} draggable="true" data-key="{{.Key}}"{{end}}>
     <td>{{if .Allowed}}&#10003;{{else}}&#10005;{{end}}</td>
     <td title="{{.Key}}">{{.Name}}</td>
     <td>{{.Group}}</td>
     <td>
+      {{if .TopVals}}<button type="button" class="small" title="move to top" hx-post="/admin/views/move" hx-include="#view-form" hx-vals="{{.TopVals}}" hx-target="#lists" hx-swap="innerHTML">&#10514;</button>{{end}}
+      {{if .UpVals}}<button type="button" class="small" title="move up" hx-post="/admin/views/move" hx-include="#view-form" hx-vals="{{.UpVals}}" hx-target="#lists" hx-swap="innerHTML">&#8593;</button>{{end}}
+      {{if .DownVals}}<button type="button" class="small" title="move down" hx-post="/admin/views/move" hx-include="#view-form" hx-vals="{{.DownVals}}" hx-target="#lists" hx-swap="innerHTML">&#8595;</button>{{end}}
       <button type="button" class="small" hx-post="/admin/views/toggle" hx-include="#view-form" hx-vals="{{.PinVals}}" hx-target="#lists" hx-swap="innerHTML">{{if .Pinned}}unpin{{else}}pin{{end}}</button>
       <button type="button" class="small" hx-post="/admin/views/toggle" hx-include="#view-form" hx-vals="{{.BlockVals}}" hx-target="#lists" hx-swap="innerHTML">{{if .Blocked}}unblock{{else}}block{{end}}</button>
     </td>

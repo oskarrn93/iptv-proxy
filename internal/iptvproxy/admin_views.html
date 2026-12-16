@@ -31,6 +31,36 @@
     <div id="editor"></div>
 
     <script>
+      // Drag a preview row onto another to move it above or below that one.
+      let dragged = null;
+      const rowOf = (e) => e.target.closest?.("#preview tr[data-key]");
+      document.addEventListener("dragstart", (e) => {
+        dragged = rowOf(e);
+        // Firefox only starts a drag that carries data.
+        if (dragged) e.dataTransfer.setData("text/plain", dragged.dataset.key);
+      });
+      document.addEventListener("dragover", (e) => {
+        if (dragged && rowOf(e)) e.preventDefault();
+      });
+      document.addEventListener("dragend", () => (dragged = null));
+      document.addEventListener("drop", (e) => {
+        const row = rowOf(e);
+        if (!dragged || !row) return;
+        e.preventDefault();
+        if (row.dataset.key === dragged.dataset.key) return;
+        const box = row.getBoundingClientRect();
+        htmx.ajax("POST", "/admin/views/move", {
+          source: row,
+          target: "#lists",
+          swap: "innerHTML",
+          values: {
+            key: dragged.dataset.key,
+            ref: row.dataset.key,
+            after: String(e.clientY > box.top + box.height / 2),
+          },
+        });
+      });
+
       document.body.addEventListener("htmx:responseError", function (e) {
         document.getElementById("status").textContent = e.detail.xhr.responseText;
       });

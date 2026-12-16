@@ -134,6 +134,7 @@ func (p *Proxy) Mux() *http.ServeMux {
 	admin("POST /admin/views", p.requireViews(p.handleAdminViewSave))
 	admin("POST /admin/views/preview", p.requireViews(p.handleAdminViewPreview))
 	admin("POST /admin/views/toggle", p.requireViews(p.handleAdminViewToggle))
+	admin("POST /admin/views/move", p.requireViews(p.handleAdminViewMove))
 	admin("DELETE /admin/views/{name}", p.requireViews(p.handleAdminViewDelete))
 	mux.HandleFunc("/{prefix}/{username}/{password}/{rest...}", p.withRequestLogger(p.handleStream))
 	// Xtream's short live form, /<username>/<password>/<id>. Without its own

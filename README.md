@@ -146,6 +146,7 @@ views_file: /data/views.json
 ![Views page with the view list and the editor](docs/screenshots/admin-views.png)
 
 - **Rules:** regexes on channel name, group or `tvg-id` to include or exclude, plus channels you pin (always shown) or block (never shown). Blocked beats pinned beats exclude beats include.
+- **Order:** drag channels in the editor's preview (or use the arrow buttons) to put them in your own order, then save. Channels you haven't placed follow in the feed's order. It applies to the M3U playlist and `player_api.php` live streams; HDHomeRun channel numbers don't change.
 - **Re-matching:** rules are stored, not their results. When the upstream playlist changes, the view follows. The editor's preview flags pins and blocks that no longer match any channel.
 - **Where it applies:** the M3U playlist, `player_api.php` live streams and categories, and stream playback (a view can't play a channel it doesn't list). VOD, series and the EPG are not filtered.
 - **Storage:** views live in `views_file` (JSON, owner-only, passwords included). The proxy is the only writer, so run a single instance.
