@@ -193,3 +193,18 @@ func TestHDHRGuide_DepartedClientIsNotAGuideFailure(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/hdhr/"+view.Username+"/"+view.Password+"/guide.xml", nil)
 	assert.NotPanics(t, func() { p.Mux().ServeHTTP(goneClient{httptest.NewRecorder()}, req) })
 }
+
+func TestHDHRGuide_FailureIsCounted(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/xmltv.php" {
+			io.WriteString(w, "<tv>")
+			return
+		}
+		io.WriteString(w, "#EXTM3U\n")
+	}))
+	defer upstream.Close()
+	p := newTestProxy(t, upstream.URL+"/get.php?username=u1&password=p1")
+
+	assert.PanicsWithValue(t, http.ErrAbortHandler, func() { get(p, "/hdhr/alice/secret/guide.xml") })
+	assert.Contains(t, get(p, "/metrics").Body.String(), `route="hdhr",status="502"`)
+}

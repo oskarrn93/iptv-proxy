@@ -184,6 +184,10 @@ func handleHDHRGuide(w http.ResponseWriter, r *http.Request, f *feedService, v *
 			return
 		}
 		logger.ErrorContext(r.Context(), "guide filter failed", "error", err)
+		// For the metrics; the client may have been sent a 200 already.
+		if rec, ok := w.(*statusRecorder); ok {
+			rec.status = http.StatusBadGateway
+		}
 		// Headers may be sent already; a cut connection can't pass for a complete guide.
 		panic(http.ErrAbortHandler)
 	}

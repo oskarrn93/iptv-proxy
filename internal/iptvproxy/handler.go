@@ -184,8 +184,11 @@ func (r *statusRecorder) Unwrap() http.ResponseWriter {
 func (s *feedService) instrument(r route, host string, w http.ResponseWriter, next func(w http.ResponseWriter)) {
 	rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
 	start := time.Now()
+	// Deferred so a handler that aborts the connection by panicking is counted.
+	defer func() {
+		s.metrics.observeRequest(r, host, rec.status, time.Since(start))
+	}()
 	next(rec)
-	s.metrics.observeRequest(r, host, rec.status, time.Since(start))
 }
 
 // withRequestLogger stamps every request with its own request_id and attaches
