@@ -44,6 +44,20 @@ func TestHDHRLineup_NumbersComeFromTheChannelNotItsPosition(t *testing.T) {
 	assert.NotEqual(t, fewer["By id"], fewer["Duplicate"])
 }
 
+func TestHDHRLineup_LeavesOutVOD(t *testing.T) {
+	var body string
+	for _, path := range []string{
+		"/movie/u/p/1.mkv", "/series/u/p/2.mkv", "/timeshift/u/p/60/start/3.ts",
+		"/stream/u/p/movie/abc/4.mkv", "/stream/u/p/series/abc/5.mkv",
+		"/stream/u/p/live/abc/6.ts",
+	} {
+		body += "#EXTINF:-1,x\n" + baseURLPlaceholder + path + "\n"
+	}
+	got := hdhrLineup(body)
+	require.Len(t, got, 1)
+	assert.Equal(t, "6", got[0].number)
+}
+
 func TestHDHR_ViewTunerListsAndPlaysOnlyItsChannels(t *testing.T) {
 	p, _ := newViewProxy(t, curation.Rules{Include: []curation.Pattern{{Field: curation.FieldGroup, Regex: "Sports"}}})
 	view := p.views.List()[0]

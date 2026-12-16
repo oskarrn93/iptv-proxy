@@ -19,6 +19,7 @@ import (
 	"net/url"
 	"regexp"
 	"strconv"
+	"strings"
 
 	"github.com/oskarrn93/iptv-proxy/internal/iptvproxy/curation"
 	"golang.org/x/text/encoding/htmlindex"
@@ -43,9 +44,13 @@ func hdhrLineup(body string) []hdhrChannel {
 	var keys []string
 	used := map[string]bool{}
 	for info, line := range playlistEntries(body) {
-		prefix, _, ok := linkParts(line)
+		prefix, rest, ok := linkParts(line)
 		if !ok || prefix == "timeshift" {
 			continue
+		}
+		// A fallback link carries the whole upstream path, type segment included.
+		if prefix == fallbackStreamPrefix {
+			prefix, _, _ = strings.Cut(rest, "/")
 		}
 		if classifySessionKind(prefix) == sessionKindVOD {
 			continue
