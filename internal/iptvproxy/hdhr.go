@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"encoding/xml"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -19,6 +20,9 @@ import (
 	"strconv"
 
 	"github.com/oskarrn93/iptv-proxy/internal/iptvproxy/curation"
+	"golang.org/x/text/encoding/htmlindex"
+	"golang.org/x/text/runes"
+	"golang.org/x/text/transform"
 )
 
 const defaultTunerCount = 1
@@ -150,81 +154,181 @@ func handleHDHRGuide(w http.ResponseWriter, r *http.Request, f *feedService, v *
 	}
 }
 
-type xmltvProgramme struct {
-	Attrs []xml.Attr `xml:",any,attr"`
-	Inner string     `xml:",innerxml"`
-}
-
 // writeGuide copies the programmes of the lineup's channels out of an XMLTV
 // guide, renaming each channel to its lineup number so Plex maps them unaided.
 // Several channels may share a tvg-id (HD and FHD variants); each gets a copy.
+//
+// Provider guides are often not quite XML, so parsing is lenient and everything
+// copied is serialized again: passing the source bytes through would hand Plex
+// the same errors.
 func writeGuide(w io.Writer, guide io.Reader, channels []hdhrChannel) error {
 	out := bufio.NewWriter(w)
-	escape := func(s string) {
-		_ = xml.EscapeText(out, []byte(s))
-	}
 	numbers := map[string][]string{}
-	out.WriteString(xml.Header + "<tv>\n")
 	for _, c := range channels {
 		if c.tvgID != "" {
 			numbers[c.tvgID] = append(numbers[c.tvgID], c.number)
 		}
-		out.WriteString(`<channel id="`)
-		escape(c.number)
-		out.WriteString(`"><display-name>`)
-		escape(c.name)
-		out.WriteString("</display-name></channel>\n")
 	}
 
-	dec := xml.NewDecoder(guide)
+	headerWritten := false
+	writeHeader := func(rootAttrs []xml.Attr) {
+		if headerWritten {
+			return
+		}
+		headerWritten = true
+		out.WriteString(xml.Header + "<tv")
+		// Programmes may use a namespace prefix that the root declares.
+		for _, a := range rootAttrs {
+			if a.Name.Space == "xmlns" {
+				writeAttr(out, a.Name, a.Value)
+			}
+		}
+		out.WriteString(">\n")
+		for _, c := range channels {
+			out.WriteString(`<channel id="`)
+			escapeXML(out, c.number)
+			out.WriteString(`"><display-name>`)
+			escapeXML(out, c.name)
+			out.WriteString("</display-name></channel>\n")
+		}
+	}
+
+	dec, err := newGuideDecoder(guide)
+	if err != nil {
+		return err
+	}
+	// RawToken keeps namespace prefixes as written, but leaves matching the
+	// end tags to us.
+	var open []xml.Name
+	var programme []xml.Attr // of the programme being copied, else nil
+	var channel string
+	var inner bytes.Buffer
+	depth := 0 // of that programme in open
 	for {
-		tok, err := dec.Token()
+		tok, err := dec.RawToken()
 		if errors.Is(err, io.EOF) {
 			break
 		}
 		if err != nil {
 			return err
 		}
-		start, ok := tok.(xml.StartElement)
-		if !ok || start.Name.Local != "programme" {
-			continue
-		}
-		var channel string
-		for _, a := range start.Attr {
-			if a.Name.Local == "channel" {
-				channel = a.Value
-			}
-		}
-		// Decoding allocates; most of a large guide is outside the lineup.
-		if len(numbers[channel]) == 0 {
-			if err := dec.Skip(); err != nil {
-				return err
-			}
-			continue
-		}
-		var prog xmltvProgramme
-		if err := dec.DecodeElement(&prog, &start); err != nil {
-			return err
-		}
-		for _, number := range numbers[channel] {
-			out.WriteString("<programme")
-			for _, a := range prog.Attrs {
-				value := a.Value
-				if a.Name.Local == "channel" {
-					value = number
+		switch t := tok.(type) {
+		case xml.StartElement:
+			writeHeader(t.Attr)
+			open = append(open, t.Name)
+			switch {
+			case programme != nil:
+				inner.WriteString("<" + xmlName(t.Name))
+				for _, a := range t.Attr {
+					writeAttr(&inner, a.Name, a.Value)
 				}
-				out.WriteString(" " + a.Name.Local + `="`)
-				escape(value)
-				out.WriteByte('"')
+				inner.WriteByte('>')
+			case t.Name.Local == "programme":
+				for _, a := range t.Attr {
+					if a.Name.Local == "channel" && len(numbers[a.Value]) > 0 {
+						programme, channel, depth = t.Copy().Attr, a.Value, len(open)
+						inner.Reset()
+					}
+				}
 			}
-			out.WriteByte('>')
-			out.WriteString(prog.Inner)
-			// A write error is sticky; stop parsing once the client is gone.
-			if _, err := out.WriteString("</programme>\n"); err != nil {
-				return err
+		case xml.CharData:
+			if programme != nil {
+				escapeXML(&inner, string(t))
 			}
+		case xml.EndElement:
+			i := len(open) - 1
+			for i >= 0 && open[i] != t.Name {
+				i--
+			}
+			if i < 0 {
+				continue // a stray end tag
+			}
+			// Closes whatever was left open inside this element too.
+			for len(open) > i {
+				name := open[len(open)-1]
+				open = open[:len(open)-1]
+				if programme != nil && len(open) >= depth {
+					inner.WriteString("</" + xmlName(name) + ">")
+				}
+			}
+			if programme == nil || len(open) >= depth {
+				continue
+			}
+			for _, number := range numbers[channel] {
+				out.WriteString("<programme")
+				for _, a := range programme {
+					value := a.Value
+					if a.Name.Local == "channel" {
+						value = number
+					}
+					writeAttr(out, a.Name, value)
+				}
+				out.WriteByte('>')
+				out.Write(inner.Bytes())
+				// A write error is sticky; stop parsing once the client is gone.
+				if _, err := out.WriteString("</programme>\n"); err != nil {
+					return err
+				}
+			}
+			programme = nil
 		}
 	}
+	if len(open) > 0 {
+		return io.ErrUnexpectedEOF
+	}
+	writeHeader(nil)
 	out.WriteString("</tv>\n")
 	return out.Flush()
+}
+
+var xmlEncodingPattern = regexp.MustCompile(`^(?:\x{FEFF})?<\?xml[^>]*encoding=["']([^"']+)["']`)
+
+// newGuideDecoder decodes a guide in its declared charset, blanking the bytes
+// and control characters that encoding/xml rejects even when not strict.
+func newGuideDecoder(guide io.Reader) (*xml.Decoder, error) {
+	in := bufio.NewReader(guide)
+	// A short guide is not an error here; the decoder reports what is wrong.
+	prolog, _ := in.Peek(200)
+	var r io.Reader = in
+	if m := xmlEncodingPattern.FindSubmatch(prolog); m != nil {
+		enc, err := htmlindex.Get(string(m[1]))
+		if err != nil {
+			return nil, fmt.Errorf("guide encoding %q: %w", m[1], err)
+		}
+		r = enc.NewDecoder().Reader(r)
+	}
+	dec := xml.NewDecoder(transform.NewReader(r, runes.Map(func(c rune) rune {
+		if c < ' ' && c != '\t' && c != '\n' && c != '\r' || c == 0xFFFE || c == 0xFFFF {
+			return ' '
+		}
+		return c
+	})))
+	dec.Strict = false
+	dec.Entity = xml.HTMLEntity
+	// Already decoded above.
+	dec.CharsetReader = func(_ string, r io.Reader) (io.Reader, error) { return r, nil }
+	return dec, nil
+}
+
+// xmlName spells a name from RawToken, whose Space is the prefix as written.
+func xmlName(n xml.Name) string {
+	if n.Space != "" {
+		return n.Space + ":" + n.Local
+	}
+	return n.Local
+}
+
+type xmlWriter interface {
+	io.Writer
+	io.StringWriter
+}
+
+func escapeXML(w io.Writer, s string) {
+	_ = xml.EscapeText(w, []byte(s))
+}
+
+func writeAttr(w xmlWriter, name xml.Name, value string) {
+	w.WriteString(" " + xmlName(name) + `="`)
+	escapeXML(w, value)
+	w.WriteString(`"`)
 }

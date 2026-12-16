@@ -2,11 +2,15 @@ package iptvproxy
 
 import (
 	"encoding/json"
+	"encoding/xml"
+	"io"
 	"net/http"
 	"strings"
 	"testing"
 
 	"github.com/oskarrn93/iptv-proxy/internal/iptvproxy/curation"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestHDHRLineup_NumbersAreStableAndVODIsLeftOut(t *testing.T) {
@@ -82,5 +86,55 @@ func TestWriteGuide_RenamesAndCopiesPerChannel(t *testing.T) {
 	}
 	if strings.Contains(got, "Dropped") || strings.Contains(got, `id="svt1"`) {
 		t.Errorf("guide keeps upstream channels:\n%s", got)
+	}
+}
+
+func TestWriteGuide_ToleratesProviderXML(t *testing.T) {
+	channels := []hdhrChannel{{number: "10", name: "SVT1", tvgID: "svt1"}}
+	for name, tc := range map[string]struct{ guide, want string }{
+		"latin-1": {
+			"<?xml version=\"1.0\" encoding=\"ISO-8859-1\"?><tv><programme channel=\"svt1\"><title>V\xe4der</title></programme></tv>",
+			"<title>Väder</title>",
+		},
+		"html entity and bare ampersand": {
+			`<tv><programme channel="svt1"><title>A&nbsp;B & C</title></programme></tv>`,
+			"<title>A B &amp; C</title>",
+		},
+		"invalid UTF-8 and control character": {
+			"<tv><programme channel=\"svt1\"><title>a\xffb\x01c</title></programme></tv>",
+			"<title>a�b c</title>",
+		},
+		"unclosed tag": {
+			`<tv><programme channel="svt1"><desc>a<br>b</desc></programme></tv>`,
+			"<desc>a<br>b</br></desc>",
+		},
+		"namespace prefixes": {
+			`<tv xmlns:x="urn:x"><programme xml:lang="sv" channel="svt1"><x:y x:z="1"/></programme></tv>`,
+			`<programme xml:lang="sv" channel="10"><x:y x:z="1"></x:y></programme>`,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var out strings.Builder
+			require.NoError(t, writeGuide(&out, strings.NewReader(tc.guide), channels))
+			assert.Contains(t, out.String(), tc.want)
+			assertWellFormed(t, out.String())
+		})
+	}
+}
+
+func TestWriteGuide_RejectsTruncatedGuide(t *testing.T) {
+	var out strings.Builder
+	err := writeGuide(&out, strings.NewReader(`<tv><programme channel="other"></programme>`), nil)
+	assert.ErrorIs(t, err, io.ErrUnexpectedEOF)
+}
+
+func assertWellFormed(t *testing.T, doc string) {
+	t.Helper()
+	dec := xml.NewDecoder(strings.NewReader(doc))
+	for {
+		if _, err := dec.Token(); err != nil {
+			assert.ErrorIs(t, err, io.EOF, doc)
+			return
+		}
 	}
 }
