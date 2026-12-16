@@ -5,6 +5,7 @@ import (
 	"encoding/xml"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"strconv"
 	"strings"
 	"testing"
@@ -87,6 +88,23 @@ func TestHDHR_ViewTunerListsAndPlaysOnlyItsChannels(t *testing.T) {
 	}
 	if code := get(p, "/hdhr/"+view.Username+"/wrong/lineup.json").Code; code != http.StatusUnauthorized {
 		t.Errorf("wrong password: status %d", code)
+	}
+}
+
+func TestHDHR_UnknownTunerRequestIsNotProxied(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		t.Errorf("reached upstream: %s", r.URL.Path)
+	}))
+	defer upstream.Close()
+	p := newTestProxy(t, upstream.URL+"/get.php?username=u1&password=p1")
+
+	for _, req := range []*http.Request{
+		httptest.NewRequest(http.MethodGet, "/hdhr/alice/secret/device.xml", nil),
+		httptest.NewRequest(http.MethodPost, "/hdhr/alice/secret/discover.json", nil),
+	} {
+		rec := httptest.NewRecorder()
+		p.Mux().ServeHTTP(rec, req)
+		assert.Equal(t, http.StatusNotFound, rec.Code, req.URL.Path)
 	}
 }
 

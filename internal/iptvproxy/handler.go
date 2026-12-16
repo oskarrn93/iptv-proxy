@@ -115,6 +115,8 @@ func (p *Proxy) Mux() *http.ServeMux {
 	tuner("GET guide.xml", handleHDHRGuide)
 	// Plex posts here to start a channel scan; there is nothing to scan.
 	tuner("POST lineup.post", func(http.ResponseWriter, *http.Request, *feedService, *resolvedView) {})
+	// Otherwise the stream route below would send these upstream.
+	mux.HandleFunc("/hdhr/{username}/{password}/{rest...}", http.NotFound)
 	if p.oidc != nil {
 		admin("GET "+oidcLoginPath, p.handleOIDCLogin)
 		admin("GET "+oidcCallbackPath, p.handleOIDCCallback)
