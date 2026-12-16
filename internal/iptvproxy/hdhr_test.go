@@ -20,7 +20,7 @@ func TestHDHRLineup_NumbersComeFromTheChannelNotItsPosition(t *testing.T) {
 	numbers := func(entries ...string) map[string]string {
 		got := map[string]string{}
 		for _, c := range hdhrLineup("#EXTM3U\n" + strings.Join(entries, "")) {
-			got[c.name] = c.number
+			got[c.entry.Name] = c.number
 		}
 		return got
 	}
@@ -114,7 +114,7 @@ func TestWriteGuide_RenamesAndCopiesPerChannel(t *testing.T) {
 <channel id="svt1"><display-name>up</display-name></channel>
 <programme start="1" channel="svt1"><title>News &amp; more</title></programme>
 <programme start="2" channel="other"><title>Dropped</title></programme></tv>`),
-		[]hdhrChannel{{number: "10", name: "SVT1 HD", tvgID: "svt1"}, {number: "11", name: "SVT1 <FHD>", tvgID: "svt1"}})
+		[]hdhrChannel{{number: "10", entry: curation.Entry{Name: "SVT1 HD", TvgID: "svt1"}}, {number: "11", entry: curation.Entry{Name: "SVT1 <FHD>", TvgID: "svt1"}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -134,7 +134,7 @@ func TestWriteGuide_RenamesAndCopiesPerChannel(t *testing.T) {
 }
 
 func TestWriteGuide_ToleratesProviderXML(t *testing.T) {
-	channels := []hdhrChannel{{number: "10", name: "SVT1", tvgID: "svt1"}}
+	channels := []hdhrChannel{{number: "10", entry: curation.Entry{Name: "SVT1", TvgID: "svt1"}}}
 	for name, tc := range map[string]struct{ guide, want string }{
 		"latin-1": {
 			"<?xml version=\"1.0\" encoding=\"ISO-8859-1\"?><tv><programme channel=\"svt1\"><title>V\xe4der</title></programme></tv>",

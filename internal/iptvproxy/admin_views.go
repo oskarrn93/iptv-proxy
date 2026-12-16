@@ -1,7 +1,6 @@
 package iptvproxy
 
 import (
-	"cmp"
 	_ "embed"
 	"encoding/json"
 	"errors"
@@ -120,9 +119,11 @@ func parsePatterns(text string) []curation.Pattern {
 // splitLines returns the trimmed, non-empty, de-duplicated lines of text.
 func splitLines(text string) []string {
 	var out []string
+	seen := map[string]bool{}
 	for line := range strings.Lines(text) {
 		line = strings.TrimSpace(line)
-		if line != "" && !slices.Contains(out, line) {
+		if line != "" && !seen[line] {
+			seen[line] = true
 			out = append(out, line)
 		}
 	}
@@ -199,13 +200,13 @@ func (p *Proxy) handleAdminViewDelete(w http.ResponseWriter, r *http.Request) {
 // present), taking it off the opposite list, and re-renders both lists.
 func (p *Proxy) handleAdminViewToggle(w http.ResponseWriter, r *http.Request) {
 	list, key := r.PostFormValue("list"), r.PostFormValue("key")
-	pinned, blocked := splitLines(r.PostFormValue("pinned")), splitLines(r.PostFormValue("blocked"))
+	rules := rulesFromForm(r)
 	var target, other *[]string
 	switch list {
 	case "pinned":
-		target, other = &pinned, &blocked
+		target, other = &rules.Pinned, &rules.Blocked
 	case "blocked":
-		target, other = &blocked, &pinned
+		target, other = &rules.Blocked, &rules.Pinned
 	default:
 		http.Error(w, "list must be pinned or blocked", http.StatusBadRequest)
 		return
@@ -216,8 +217,7 @@ func (p *Proxy) handleAdminViewToggle(w http.ResponseWriter, r *http.Request) {
 		*target = append(*target, key)
 		*other = slices.DeleteFunc(*other, func(k string) bool { return k == key })
 	}
-	w.Header().Set("HX-Trigger", "rules-changed")
-	renderAdminFragment(w, "view-lists", adminViewEditor{Pinned: strings.Join(pinned, "\n"), Blocked: strings.Join(blocked, "\n"), Order: r.PostFormValue("order")})
+	renderChangedLists(w, rules)
 }
 
 // handleAdminViewMove puts the channel key before the channel ref (after it if
@@ -242,8 +242,11 @@ func (p *Proxy) handleAdminViewMove(w http.ResponseWriter, r *http.Request) {
 
 	var shown []string
 	seen := map[string]bool{}
-	for _, e := range inViewOrder(channelEntries(result.body), m) {
-		if key := e.Key(); m.Allow(e) && !seen[key] {
+	for _, e := range viewOrderEntries(result.body, m) {
+		if !m.Allow(e) {
+			continue
+		}
+		if key := e.OrderKey(); !seen[key] {
 			seen[key] = true
 			shown = append(shown, key)
 		}
@@ -253,9 +256,15 @@ func (p *Proxy) handleAdminViewMove(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "that channel is no longer in the view", http.StatusConflict)
 		return
 	}
-	w.Header().Set("HX-Trigger", "rules-changed")
+	rules.Order = order
+	renderChangedLists(w, rules)
+}
+
+// renderChangedLists re-renders the editor's lists and has the preview reload.
+func renderChangedLists(w http.ResponseWriter, rules curation.Rules) {
+	w.Header().Set("HX-Trigger-After-Swap", "rules-changed")
 	renderAdminFragment(w, "view-lists", adminViewEditor{
-		Pinned: strings.Join(rules.Pinned, "\n"), Blocked: strings.Join(rules.Blocked, "\n"), Order: strings.Join(order, "\n"),
+		Pinned: strings.Join(rules.Pinned, "\n"), Blocked: strings.Join(rules.Blocked, "\n"), Order: strings.Join(rules.Order, "\n"),
 	})
 }
 
@@ -279,37 +288,56 @@ func moveKey(shown, order []string, key, ref string, after bool) ([]string, bool
 	}
 	next = slices.Insert(next, to, key)
 
+	// Sets, not slices.Contains: a playlist runs to tens of thousands of channels.
+	ordered := keySet(order)
 	end := to
-	for i, k := range next {
-		if i > end && slices.Contains(order, k) {
+	for i := to + 1; i < len(next); i++ {
+		if ordered[next[i]] {
 			end = i
 		}
 	}
 	next = next[:end+1]
 
-	// A channel that is gone for now keeps its place behind its predecessor.
-	at := 0
+	// A channel that is gone for now keeps its place behind its predecessor,
+	// or at the front ("") if it has none.
+	kept, inView := keySet(next), keySet(shown)
+	gone := map[string][]string{}
+	prev := ""
 	for _, k := range order {
-		if i := slices.Index(next, k); i >= 0 {
-			at = i + 1
-		} else if !slices.Contains(shown, k) {
-			next = slices.Insert(next, at, k)
-			at++
+		if kept[k] {
+			prev = k
+		} else if !inView[k] {
+			gone[prev] = append(gone[prev], k)
 		}
 	}
-	return next, true
+	out := append([]string(nil), gone[""]...)
+	for _, k := range next {
+		out = append(append(out, k), gone[k]...)
+	}
+	return out, true
 }
 
-// inViewOrder sorts entries the way the view lists them.
-func inViewOrder(entries []curation.Entry, m *curation.Matcher) []curation.Entry {
-	if m.Ordered() {
-		slices.SortStableFunc(entries, func(a, b curation.Entry) int { return cmp.Compare(m.Rank(a), m.Rank(b)) })
+func keySet(keys []string) map[string]bool {
+	m := make(map[string]bool, len(keys))
+	for _, k := range keys {
+		m[k] = true
 	}
+	return m
+}
+
+// viewOrderEntries is channelEntries sorted the way the view lists them.
+func viewOrderEntries(body string, m *curation.Matcher) []curation.Entry {
+	entries := channelEntries(body)
+	curation.Sort(m, entries, func(e curation.Entry) curation.Entry { return e })
 	return entries
 }
 
 type adminPreviewRow struct {
+	Rule string
+	// Position in the view, counted before the name filter; 0 if not shown.
+	Num                int
 	Name, Group, Key   string
+	OrderKey           string
 	Allowed            bool
 	Pinned, Blocked    bool
 	PinVals, BlockVals string
@@ -336,14 +364,14 @@ func channelEntries(body string) []curation.Entry {
 	return entries
 }
 
-func jsonVals(list, key string) string {
-	b, _ := json.Marshal(map[string]string{"list": list, "key": key})
+// jsonVals encodes a button's hx-vals.
+func jsonVals(vals map[string]string) string {
+	b, _ := json.Marshal(vals)
 	return string(b)
 }
 
 func moveVals(key, ref string, after bool) string {
-	b, _ := json.Marshal(map[string]string{"key": key, "ref": ref, "after": strconv.FormatBool(after)})
-	return string(b)
+	return jsonVals(map[string]string{"key": key, "ref": ref, "after": strconv.FormatBool(after)})
 }
 
 // setMoveVals fills each allowed row's move buttons, relative to the allowed
@@ -355,7 +383,7 @@ func setMoveVals(rows []adminPreviewRow) {
 			continue
 		}
 		if prev >= 0 {
-			key, prevKey := rows[i].Key, rows[prev].Key
+			key, prevKey := rows[i].OrderKey, rows[prev].OrderKey
 			if key != prevKey {
 				rows[i].TopVals = moveVals(key, "", false)
 				rows[i].UpVals = moveVals(key, prevKey, false)
@@ -384,13 +412,19 @@ func (p *Proxy) handleAdminViewPreview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	entries := channelEntries(result.body)
+	entries := viewOrderEntries(result.body, m)
 	q := strings.ToLower(strings.TrimSpace(r.PostFormValue("q")))
+	show := r.PostFormValue("show")
 	prev := adminPreview{Total: len(entries), Orphans: m.Orphans(entries)}
-	for _, e := range inViewOrder(entries, m) {
-		allowed := m.Allow(e)
+	for _, e := range entries {
+		allowed, rule := m.Explain(e)
+		num := 0
 		if allowed {
 			prev.Allowed++
+			num = prev.Allowed
+		}
+		if (show == "included" && !allowed) || (show == "excluded" && allowed) {
+			continue
 		}
 		if q != "" && !strings.Contains(strings.ToLower(e.Name), q) {
 			continue
@@ -401,9 +435,9 @@ func (p *Proxy) handleAdminViewPreview(w http.ResponseWriter, r *http.Request) {
 		}
 		key := e.Key()
 		prev.Rows = append(prev.Rows, adminPreviewRow{
-			Name: e.Name, Group: e.Group, Key: key, Allowed: allowed,
+			Num: num, Rule: rule, Name: e.Name, Group: e.Group, Key: key, OrderKey: e.OrderKey(), Allowed: allowed,
 			Pinned: slices.Contains(rules.Pinned, key), Blocked: slices.Contains(rules.Blocked, key),
-			PinVals: jsonVals("pinned", key), BlockVals: jsonVals("blocked", key),
+			PinVals: jsonVals(map[string]string{"list": "pinned", "key": key}), BlockVals: jsonVals(map[string]string{"list": "blocked", "key": key}),
 		})
 	}
 	setMoveVals(prev.Rows)

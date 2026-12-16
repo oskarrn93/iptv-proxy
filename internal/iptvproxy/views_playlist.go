@@ -127,24 +127,21 @@ func linkEnd(s string) int {
 }
 
 // buildViewPlaylist filters body (a feed's rewritten playlist) down to what m
-// allows. Entries are #EXTINF-led blocks ending at their URI line; everything
-// outside a block (headers, #EXT-X tags) passes through untouched, as RFC 8216
-// requires of line order.
+// allows. Entries are #EXTINF-led blocks ending at their URI line. Lines outside
+// a block pass through in place, except under a manual order: then those between
+// two entries move with the second (the next allowed one if it is denied).
 func buildViewPlaylist(body string, m *curation.Matcher, feed, view Credentials) *viewPlaylist {
 	var out strings.Builder
 	out.Grow(len(body))
-	// With a manual order, everything from the first entry on is held back in
-	// blocks to be sorted. Lines between two entries travel with the second.
-	type block struct {
-		rank int
-		text string
-	}
+	// With a manual order, each allowed entry's span of out, to be sorted at
+	// the end. A span begins where the previous one ended, so the lines between
+	// two entries travel with the second.
+	type block struct{ rank, start, end int }
 	var blocks []block
-	var held strings.Builder
-	cur := &out
+	first, last := -1, 0
 	writeLine := func(line string) {
-		cur.WriteString(swapLinkCredentials(line, feed, view))
-		cur.WriteByte('\n')
+		out.WriteString(swapLinkCredentials(line, feed, view))
+		out.WriteByte('\n')
 	}
 
 	// allowed per channel key; a key shared by an allowed and a denied entry
@@ -160,8 +157,8 @@ func buildViewPlaylist(body string, m *curation.Matcher, feed, view Credentials)
 		switch {
 		case strings.HasPrefix(trimmed, "#EXTINF"):
 			extinf = trimmed
-			if m.Ordered() {
-				cur = &held
+			if first < 0 {
+				first, last = out.Len(), out.Len()
 			}
 			pending = append(pending[:0], line)
 		case pending != nil && (trimmed == "" || strings.HasPrefix(trimmed, "#")):
@@ -182,11 +179,11 @@ func buildViewPlaylist(body string, m *curation.Matcher, feed, view Credentials)
 				for _, p := range pending {
 					writeLine(p)
 				}
-				cur.WriteString(swapped)
-				cur.WriteByte('\n')
+				out.WriteString(swapped)
+				out.WriteByte('\n')
 				if m.Ordered() {
-					blocks = append(blocks, block{m.Rank(entry), held.String()})
-					held.Reset()
+					blocks = append(blocks, block{m.Rank(entry), last, out.Len()})
+					last = out.Len()
 				}
 			}
 			pending = nil
@@ -195,13 +192,20 @@ func buildViewPlaylist(body string, m *curation.Matcher, feed, view Credentials)
 		}
 	}
 
-	slices.SortStableFunc(blocks, func(a, b block) int { return cmp.Compare(a.rank, b.rank) })
-	for _, b := range blocks {
-		out.WriteString(b.text)
+	text := out.String()
+	if len(blocks) > 0 {
+		slices.SortStableFunc(blocks, func(a, b block) int { return cmp.Compare(a.rank, b.rank) })
+		var sorted strings.Builder
+		sorted.Grow(len(text))
+		sorted.WriteString(text[:first])
+		for _, b := range blocks {
+			sorted.WriteString(text[b.start:b.end])
+		}
+		sorted.WriteString(text[last:])
+		text = sorted.String()
 	}
-	out.WriteString(held.String())
 
-	return &viewPlaylist{body: strings.Clone(out.String()), channels: allowed}
+	return &viewPlaylist{body: strings.Clone(text), channels: allowed}
 }
 
 // viewPlaylistCache memoizes buildViewPlaylist for one resolvedView. The

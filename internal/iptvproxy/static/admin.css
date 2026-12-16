@@ -125,5 +125,73 @@ textarea {
   color: #b00020;
 }
 body:has(#views) {
-  max-width: 60rem;
+  max-width: 72rem;
+}
+#preview table {
+  font-variant-numeric: tabular-nums;
+}
+#preview th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: #fff;
+  color: #666;
+  font-size: 0.75rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+#preview td {
+  padding: 0.35rem 0.5rem;
+}
+#preview td:first-child,
+#preview td:nth-child(2) {
+  width: 1%;
+  color: #888;
+  text-align: right;
+}
+#preview td:last-child {
+  width: 1%;
+  white-space: nowrap;
+  text-align: right;
+}
+#preview td button.small {
+  margin: 0 0 0 0.25rem;
+  min-width: 2rem;
+}
+#preview td.rule {
+  max-width: 14rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: ui-monospace, monospace;
+  font-size: 0.75rem;
+  color: #666;
+}
+#preview tbody tr:nth-child(even) {
+  background: #fafafa;
+}
+#preview tbody tr:hover {
+  background: #f0f5ff;
+}
+#preview tbody tr:not([draggable]) td:not(:last-child) {
+  opacity: 0.5;
+}
+#preview tbody tr.dragging {
+  opacity: 0.4;
+  background: #dbe8ff;
+}
+#preview tbody tr.drop-before td {
+  box-shadow: inset 0 3px 0 #2563eb;
+}
+#preview tbody tr.drop-after td {
+  box-shadow: inset 0 -3px 0 #2563eb;
+}
+#preview tbody tr.moved td {
+  animation: moved 1.6s ease-out;
+}
+@keyframes moved {
+  0%,
+  35% {
+    background: #ffe58a;
+  }
 }

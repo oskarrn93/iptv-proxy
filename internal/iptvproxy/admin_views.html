@@ -34,31 +34,106 @@
       // Drag a preview row onto another to move it above or below that one.
       let dragged = null;
       const rowOf = (e) => e.target.closest?.("#preview tr[data-key]");
+      const isAfter = (e, row) => {
+        const box = row.getBoundingClientRect();
+        return e.clientY > box.top + box.height / 2;
+      };
+      const clearDropMark = () =>
+        document
+          .querySelectorAll(".drop-before, .drop-after")
+          .forEach((row) => row.classList.remove("drop-before", "drop-after"));
       document.addEventListener("dragstart", (e) => {
         dragged = rowOf(e);
+        if (!dragged) return;
         // Firefox only starts a drag that carries data.
-        if (dragged) e.dataTransfer.setData("text/plain", dragged.dataset.key);
+        e.dataTransfer.setData("text/plain", dragged.dataset.key);
+        dragged.classList.add("dragging");
       });
       document.addEventListener("dragover", (e) => {
-        if (dragged && rowOf(e)) e.preventDefault();
+        clearDropMark();
+        const row = rowOf(e);
+        if (!dragged || !row) return;
+        e.preventDefault();
+        if (row.dataset.key !== dragged.dataset.key) {
+          row.classList.add(isAfter(e, row) ? "drop-after" : "drop-before");
+        }
       });
-      document.addEventListener("dragend", () => (dragged = null));
+      document.addEventListener("dragend", () => {
+        clearDropMark();
+        dragged?.classList.remove("dragging");
+        dragged = null;
+      });
       document.addEventListener("drop", (e) => {
         const row = rowOf(e);
         if (!dragged || !row) return;
         e.preventDefault();
+        clearDropMark();
         if (row.dataset.key === dragged.dataset.key) return;
-        const box = row.getBoundingClientRect();
         htmx.ajax("POST", "/admin/views/move", {
           source: row,
           target: "#lists",
           swap: "innerHTML",
-          values: {
-            key: dragged.dataset.key,
-            ref: row.dataset.key,
-            after: String(e.clientY > box.top + box.height / 2),
-          },
+          values: { key: dragged.dataset.key, ref: row.dataset.key, after: String(isAfter(e, row)) },
         });
+      });
+
+      // The preview is replaced wholesale, so slide each row from where it was
+      // and highlight the one that was moved.
+      let movedKey = null;
+      let oldTops = new Map();
+      // A stream listed twice shares a key, so tell them apart by occurrence.
+      const keyedRows = () => {
+        const count = new Map();
+        return Array.from(document.querySelectorAll("#preview tr[data-key]"), (row) => {
+          const n = count.get(row.dataset.key) || 0;
+          count.set(row.dataset.key, n + 1);
+          return [row.dataset.key + "\n" + n, row];
+        });
+      };
+      document.addEventListener("htmx:beforeSwap", (e) => {
+        if (e.detail.target.id !== "preview") return;
+        oldTops = new Map(keyedRows().map(([key, row]) => [key, row.getBoundingClientRect().top]));
+      });
+      // Every move, pin and block posts the lists as they are on screen, so one
+      // sent before the last has landed would undo it. The preview is inert
+      // from the request until it shows the result.
+      let listsPending = false;
+      const setBusy = (busy) => {
+        const preview = document.getElementById("preview");
+        if (preview) preview.inert = busy;
+      };
+      document.addEventListener("htmx:beforeRequest", (e) => {
+        if (e.detail.target.id !== "lists") return;
+        const { path, parameters } = e.detail.requestConfig;
+        if (path === "/admin/views/move") movedKey = parameters.key;
+        listsPending = true;
+        setBusy(true);
+      });
+      document.addEventListener("htmx:afterRequest", (e) => {
+        if (e.detail.successful || !["lists", "preview"].includes(e.detail.target.id)) return;
+        listsPending = false;
+        movedKey = null;
+        setBusy(false);
+      });
+      document.addEventListener("htmx:afterSwap", (e) => {
+        if (e.detail.target.id === "lists") listsPending = false;
+        if (e.detail.target.id !== "preview" || listsPending) return;
+        setBusy(false);
+        if (!movedKey) return;
+        const still = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+        // Measure every row before animating any, so layout is computed once.
+        const rows = keyedRows().map(([key, row]) => [key, row, row.getBoundingClientRect().top]);
+        for (const [key, row, top] of rows) {
+          if (row.dataset.key === movedKey) row.classList.add("moved");
+          const delta = oldTops.get(key) - top;
+          if (delta && !still) {
+            row.animate([{ transform: `translateY(${delta}px)` }, { transform: "none" }], {
+              duration: 450,
+              easing: "ease-in-out",
+            });
+          }
+        }
+        movedKey = null;
       });
 
       document.body.addEventListener("htmx:responseError", function (e) {

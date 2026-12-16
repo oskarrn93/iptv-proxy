@@ -67,6 +67,55 @@ func TestAdminViews_MoveUpdatesOrder(t *testing.T) {
 	rec := postForm(p.handleAdminViewMove, "/admin/views/move", url.Values{"feed": {"test"}, "key": {"id:103"}})
 
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
-	assert.Equal(t, "rules-changed", rec.Header().Get("HX-Trigger"))
+	assert.Equal(t, "rules-changed", rec.Header().Get("HX-Trigger-After-Swap"), "the preview must re-read the swapped-in lists")
 	assert.Contains(t, rec.Body.String(), ">id:103</textarea>")
+}
+
+func TestFilterLiveStreams_NumAgreesAcrossCategoryListings(t *testing.T) {
+	m, err := curation.Compile(curation.Rules{Order: []string{"id:3"}})
+	require.NoError(t, err)
+	stream := func(id, num float64) map[string]interface{} {
+		return map[string]interface{}{"stream_id": id, "num": num}
+	}
+
+	category := filterLiveStreams([]map[string]interface{}{stream(2, 2), stream(3, 3)}, nil, m)
+
+	assert.Equal(t, []interface{}{
+		map[string]interface{}{"stream_id": 3.0, "num": 1},
+		map[string]interface{}{"stream_id": 2.0, "num": 3},
+	}, category)
+}
+
+func TestHDHRChannels_ViewOrderKeepsNumbers(t *testing.T) {
+	const feed = "#EXTM3U\n" +
+		"#EXTINF:-1 tvg-chno=\"5\" tvg-id=\"x\",A\n" + baseURLPlaceholder + "/live/alice/secret/1.ts\n" +
+		"#EXTINF:-1 tvg-chno=\"5\" tvg-id=\"x\",B\n" + baseURLPlaceholder + "/live/alice/secret/2.ts\n"
+	m, err := curation.Compile(curation.Rules{Order: []string{"id:2"}})
+	require.NoError(t, err)
+
+	channels := hdhrLineup(buildViewPlaylist(feed, m.Unordered(), Credentials{Username: "alice", Password: "secret"}, Credentials{Username: "v", Password: "p"}).body)
+
+	require.Len(t, channels, 2)
+	assert.Equal(t, "5", channels[0].number, "the feed's first keeps the contested number")
+	assert.Less(t, m.Rank(channels[1].entry), m.Rank(channels[0].entry), "variants sharing a tvg-id are placed separately")
+}
+
+func TestAdminViews_PreviewFiltersAndNamesTheRule(t *testing.T) {
+	p, _ := newViewProxy(t, curation.Rules{})
+	preview := func(show string) string {
+		rec := postForm(p.handleAdminViewPreview, "/admin/views/preview", url.Values{
+			"feed": {"test"}, "exclude": {"name:^BBC"}, "show": {show},
+		})
+		require.Equal(t, http.StatusOK, rec.Code)
+		return rec.Body.String()
+	}
+
+	excluded := preview("excluded")
+	assert.Contains(t, excluded, "exclude name:^BBC")
+	assert.NotContains(t, excluded, "ESPN")
+
+	included := preview("included")
+	assert.Contains(t, included, "ESPN")
+	assert.Contains(t, included, "no include rules")
+	assert.NotContains(t, included, "BBC News")
 }

@@ -116,7 +116,7 @@ func TestAdminViews_ToggleMovesKeyBetweenLists(t *testing.T) {
 		"list": {"pinned"}, "key": {"tvg:a"}, "blocked": {"tvg:a\ntvg:b"},
 	})
 	require.Equal(t, http.StatusOK, rec.Code)
-	assert.Equal(t, "rules-changed", rec.Header().Get("HX-Trigger"))
+	assert.Equal(t, "rules-changed", rec.Header().Get("HX-Trigger-After-Swap"), "the preview must re-read the swapped-in lists")
 	assert.Contains(t, rec.Body.String(), ">tvg:a</textarea>", "pinned now holds it")
 	assert.Contains(t, rec.Body.String(), ">tvg:b</textarea>", "and blocked no longer does")
 
