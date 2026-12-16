@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -104,6 +105,18 @@ func (p *Proxy) Mux() *http.ServeMux {
 	mux.HandleFunc("/player_api.php", p.withRequestLogger(p.handleXtreamAPI))
 	mux.HandleFunc("/panel_api.php", p.withRequestLogger(p.handleXtreamAPI))
 	mux.HandleFunc("/share/{token}", p.withRequestLogger(p.handleShare))
+	tuner := func(pattern string, next func(http.ResponseWriter, *http.Request, *feedService, *resolvedView)) {
+		method, file, _ := strings.Cut(pattern, " ")
+		mux.HandleFunc(method+" /hdhr/{username}/{password}/"+file, p.withRequestLogger(p.hdhr(next)))
+	}
+	tuner("GET discover.json", handleHDHRDiscover)
+	tuner("GET lineup.json", handleHDHRLineup)
+	tuner("GET lineup_status.json", handleHDHRLineupStatus)
+	tuner("GET guide.xml", handleHDHRGuide)
+	// Plex posts here to start a channel scan; there is nothing to scan.
+	tuner("POST lineup.post", func(http.ResponseWriter, *http.Request, *feedService, *resolvedView) {})
+	// Otherwise the stream route below would send these upstream.
+	mux.HandleFunc("/hdhr/{username}/{password}/{rest...}", http.NotFound)
 	if p.oidc != nil {
 		admin("GET "+oidcLoginPath, p.handleOIDCLogin)
 		admin("GET "+oidcCallbackPath, p.handleOIDCCallback)
@@ -171,8 +184,11 @@ func (r *statusRecorder) Unwrap() http.ResponseWriter {
 func (s *feedService) instrument(r route, host string, w http.ResponseWriter, next func(w http.ResponseWriter)) {
 	rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
 	start := time.Now()
+	// Deferred so a handler that aborts the connection by panicking is counted.
+	defer func() {
+		s.metrics.observeRequest(r, host, rec.status, time.Since(start))
+	}()
 	next(rec)
-	s.metrics.observeRequest(r, host, rec.status, time.Since(start))
 }
 
 // withRequestLogger stamps every request with its own request_id and attaches
@@ -229,8 +245,13 @@ func (p *Proxy) rejectUnauthorized(w http.ResponseWriter, r *http.Request, candi
 		candidate.metrics.authFailures.Inc()
 		logger = logger.With("feed", candidate.name)
 	}
+	path := r.URL.Path
+	// A route that takes the password in its path is logged by its pattern.
+	if r.PathValue("password") != "" {
+		path = r.Pattern
+	}
 	logger.WarnContext(r.Context(), "auth failed",
-		"method", r.Method, "path", r.URL.Path, "remote_addr", r.RemoteAddr, "host", requestHost(r))
+		"method", r.Method, "path", path, "remote_addr", r.RemoteAddr, "host", requestHost(r))
 	http.Error(w, "unauthorized", http.StatusUnauthorized)
 }
 

@@ -20,6 +20,7 @@ const (
 	routeEPG       route = "epg"
 	routeXtreamAPI route = "xtream_api"
 	routeShare     route = "share"
+	routeHDHR      route = "hdhr"
 )
 
 // errorKind identifies why an upstream request failed, used as the "kind"

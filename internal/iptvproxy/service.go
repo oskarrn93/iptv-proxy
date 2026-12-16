@@ -3,6 +3,7 @@ package iptvproxy
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -61,6 +62,8 @@ type feedService struct {
 	// rewritten link (see writeStreamURI) and matched against an incoming
 	// /stream request to find the feed again.
 	creds Credentials
+	// tunerCount is what the HDHomeRun emulation advertises (see hdhr.go).
+	tunerCount int
 	// upstreamCreds are the credentials this feed's own upstream_url embeds
 	// (zero if it embeds none).
 	upstreamCreds Credentials
@@ -201,6 +204,7 @@ func newFeedService(cfg FeedConfig, repo *upstreamRepository, logger *slog.Logge
 
 	return &feedService{
 		name:                 cfg.Name,
+		tunerCount:           cmp.Or(cfg.TunerCount, defaultTunerCount),
 		target:               target,
 		timeout:              cfg.Timeout,
 		playlistTimeout:      playlistTimeout,
@@ -677,17 +681,20 @@ func writeEPGResponse(w http.ResponseWriter, result epgFetchResult) {
 	_, _ = w.Write(result.body)
 }
 
+// getEPG returns this feed's XMLTV guide from the cache, or from upstream.
+func (s *feedService) getEPG(reqCtx context.Context) (epgFetchResult, error) {
+	result, cached, shared, err := s.epgCache.getOrFetch(s.fetchEPG)
+	loggerFromContext(reqCtx, s.logger).InfoContext(reqCtx, "epg fetch", "cached", cached, "coalesced", shared)
+	return result, err
+}
+
 // serveEPG serves this feed's XMLTV guide, following the same
 // cache-then-coalesce shape as servePlaylist: a request within epgCacheTTL of
 // the last successful upstream fetch is served straight from that cache;
 // otherwise it coalesces onto a single upstream fetch, shared with any other
 // request racing it for the same refresh.
 func (s *feedService) serveEPG(reqCtx context.Context, w http.ResponseWriter) {
-	logger := loggerFromContext(reqCtx, s.logger)
-
-	result, cached, shared, err := s.epgCache.getOrFetch(s.fetchEPG)
-	logger.InfoContext(reqCtx, "epg fetch", "cached", cached, "coalesced", shared)
-
+	result, err := s.getEPG(reqCtx)
 	if err != nil {
 		writeUpstreamError(w, err)
 		return

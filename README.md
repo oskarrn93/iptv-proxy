@@ -5,6 +5,7 @@ Serves multiple upstream M3U8/Xtream IPTV feeds from one address, each behind it
 ## Features
 
 - **Many feeds, one port.** The credentials on a request decide which feed serves it.
+- **Plex tuner.** A feed or view can be added to Plex as an HDHomeRun device, with its own guide.
 - **M3U and Xtream Codes.** The same feed works as a playlist URL or as an Xtream login, including `player_api.php`, `panel_api.php` and the EPG.
 - **Smoother live playback.** Live streams reconnect when the upstream drops, and an optional delay buffer hides short stalls from the player.
 - **Less upstream traffic.** Playlists and EPG data are cached, and the last good copy is served if a refresh fails.
@@ -60,6 +61,48 @@ Each feed's `username` must be unique across the file. Set the environment varia
 | EPG (XMLTV) URL | `http://<host>:58033/epg?username=<username>&password=<password>` (also at `/xmltv.php`) |
 
 HTTP Basic Auth also works in place of the query parameters.
+
+## Plex
+
+Each feed or view can be added to Plex as a network tuner (HDHomeRun). In **Settings → Live TV & DVR → Set up**, enter the device address by hand, then the guide:
+
+| Plex asks for | Use |
+| --- | --- |
+| Device address | `<host>:58033/hdhr/<username>/<password>` |
+| XMLTV guide | `http://<host>:58033/hdhr/<username>/<password>/guide.xml` |
+
+- Use a view: Plex copes badly with more than a few hundred channels.
+- The lineup holds live channels only, and streams must be MPEG-TS (`output=ts` on an Xtream `upstream_url`).
+- A channel's number is its `tvg-chno`, else its stream id, else one derived from its name and `tvg-id`, so it stays put when the playlist changes.
+- The guide is the upstream's, cut down to the lineup and matched on `tvg-id`.
+- `tuner_count` on a feed sets how many streams Plex may open at once per tuner (default 1). The feed and each of its views are separate tuners, and the proxy doesn't cap the total, so keep the sum within your provider's connection limit.
+
+### Example
+
+With the proxy at `192.168.1.10` and a login of `proxyuser1` / `proxypass1`, enter in Plex:
+
+- Device address: `192.168.1.10:58033/hdhr/proxyuser1/proxypass1`
+- XMLTV guide: `http://192.168.1.10:58033/hdhr/proxyuser1/proxypass1/guide.xml`
+
+Plex then calls these paths under `/hdhr/proxyuser1/proxypass1`:
+
+| Path | Returns |
+| --- | --- |
+| `GET /discover.json` | The tuner's name, id and tuner count |
+| `GET /lineup.json` | The channels and their stream URLs |
+| `GET /lineup_status.json` | Scan status (there is never a scan to run) |
+| `POST /lineup.post` | Nothing; accepts Plex's scan request |
+| `GET /guide.xml` | The XMLTV guide for the lineup |
+
+To check the tuner before adding it:
+
+```sh
+curl http://192.168.1.10:58033/hdhr/proxyuser1/proxypass1/lineup.json
+```
+
+```json
+[{"GuideName":"SVT1 HD","GuideNumber":"101","URL":"http://192.168.1.10:58033/live/proxyuser1/proxypass1/101.ts"}]
+```
 
 ## Admin page
 
