@@ -77,6 +77,33 @@ Each feed or view can be added to Plex as a network tuner (HDHomeRun). In **Sett
 - The guide is the upstream's, cut down to the lineup and matched on `tvg-id`.
 - `tuner_count` on a feed sets how many streams Plex may open at once (default 1).
 
+### Example
+
+With the proxy at `192.168.1.10` and a login of `proxyuser1` / `proxypass1`, enter in Plex:
+
+- Device address: `192.168.1.10:58033/hdhr/proxyuser1/proxypass1`
+- XMLTV guide: `http://192.168.1.10:58033/hdhr/proxyuser1/proxypass1/guide.xml`
+
+Plex then calls these paths under `/hdhr/proxyuser1/proxypass1`:
+
+| Path | Returns |
+| --- | --- |
+| `GET /discover.json` | The tuner's name, id and tuner count |
+| `GET /lineup.json` | The channels and their stream URLs |
+| `GET /lineup_status.json` | Scan status (there is never a scan to run) |
+| `POST /lineup.post` | Nothing; accepts Plex's scan request |
+| `GET /guide.xml` | The XMLTV guide for the lineup |
+
+To check the tuner before adding it:
+
+```sh
+curl http://192.168.1.10:58033/hdhr/proxyuser1/proxypass1/lineup.json
+```
+
+```json
+[{"GuideName":"SVT1 HD","GuideNumber":"101","URL":"http://192.168.1.10:58033/live/proxyuser1/proxypass1/101.ts"}]
+```
+
 ## Admin page
 
 ![Admin page with a new share link and the active shares table](docs/screenshots/admin.png)
