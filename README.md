@@ -74,7 +74,7 @@ Each feed or view can be added to Plex as a network tuner (HDHomeRun). In **Sett
 - Use a view: Plex copes badly with more than a few hundred channels.
 - The lineup holds live channels only, and streams must be MPEG-TS (`output=ts` on an Xtream `upstream_url`).
 - A channel's number is its `tvg-chno`, else its stream id, else one derived from its name and `tvg-id`, so it stays put when the playlist changes.
-- The guide is the upstream's, cut down to the lineup and matched on `tvg-id`.
+- The guide is the upstream's, cut down to the lineup and matched on `tvg-id`. Channels it has no programmes for (including those without a `tvg-id`) get 4-hour placeholders titled with the channel name, a week ahead, so Plex can still enable them.
 - `tuner_count` on a feed sets how many streams Plex may open at once per tuner (default 1). The feed and each of its views are separate tuners, and the proxy doesn't cap the total, so keep the sum within your provider's connection limit.
 
 ### Example
