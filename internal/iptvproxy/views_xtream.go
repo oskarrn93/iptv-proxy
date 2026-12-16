@@ -92,7 +92,7 @@ func (s *feedService) liveFilter(ctx context.Context, header http.Header, rawQue
 			}
 			groups := categoryNames(categories)
 			kept := map[string]bool{}
-			for _, st := range filterLiveStreams(all, groups, m) {
+			for _, st := range filterLiveStreams(all, groups, m.Unordered()) {
 				kept[scalar(st.(map[string]interface{})["category_id"])] = true
 			}
 			out := make([]interface{}, 0, len(categories))
@@ -201,9 +201,16 @@ func filterLiveStreams(streams []map[string]interface{}, groups map[string]strin
 	slices.SortStableFunc(kept, func(a, b ranked) int { return cmp.Compare(a.rank, b.rank) })
 	out := make([]interface{}, len(kept))
 	for i, k := range kept {
-		// Many players sort by num rather than by list position.
+		// Many players sort by num rather than by list position. It depends
+		// only on the stream and the order, so a category listing and the full
+		// one agree and categories don't collide: placed channels take their
+		// place in the order, the rest keep their num shifted past it.
 		if m.Ordered() {
-			k.stream["num"] = i + 1
+			if k.rank < m.OrderLen() {
+				k.stream["num"] = k.rank + 1
+			} else if num, err := strconv.Atoi(scalar(k.stream["num"])); err == nil {
+				k.stream["num"] = num + m.OrderLen()
+			}
 		}
 		out[i] = k.stream
 	}

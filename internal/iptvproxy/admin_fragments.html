@@ -53,6 +53,12 @@
   <h3>Preview</h3>
   <label for="view-q">Find channel</label>
   <input id="view-q" name="q" placeholder="filter the list below by name" />
+  <label for="view-show">Show</label>
+  <select id="view-show" name="show">
+    <option value="">all channels</option>
+    <option value="included">included only</option>
+    <option value="excluded">excluded only</option>
+  </select>
   <div
     id="preview"
     hx-target="this"
@@ -74,18 +80,21 @@
 <p><strong>{{.Allowed}}</strong> of {{.Total}} channels shown to this view.</p>
 {{if .Orphans}}<p>Rules matching no channel in the current playlist: {{range .Orphans}}<code>{{.}}</code> {{end}}</p>{{end}}
 <table>
-  <thead><tr><th></th><th>channel</th><th>group</th><th></th></tr></thead>
-  <tbody>{{range .Rows}}<tr{{if .Allowed}} draggable="true" data-key="{{.Key}}"{{end}}>
+  <thead><tr><th></th><th>#</th><th>channel</th><th>group</th><th>rule</th><th></th></tr></thead>
+  <tbody hx-target="#lists">{{range .Rows}}<tr{{if .Allowed}} draggable="true" data-key="{{.OrderKey}}"{{end}}>
     <td>{{if .Allowed}}&#10003;{{else}}&#10005;{{end}}</td>
+    <td>{{if .Num}}{{.Num}}{{end}}</td>
     <td title="{{.Key}}">{{.Name}}</td>
     <td>{{.Group}}</td>
+    <td class="rule" title="{{.Rule}}">{{.Rule}}</td>
     <td>
-      {{if .TopVals}}<button type="button" class="small" title="move to top" hx-post="/admin/views/move" hx-include="#view-form" hx-vals="{{.TopVals}}" hx-target="#lists" hx-swap="innerHTML">&#10514;</button>{{end}}
-      {{if .UpVals}}<button type="button" class="small" title="move up" hx-post="/admin/views/move" hx-include="#view-form" hx-vals="{{.UpVals}}" hx-target="#lists" hx-swap="innerHTML">&#8593;</button>{{end}}
-      {{if .DownVals}}<button type="button" class="small" title="move down" hx-post="/admin/views/move" hx-include="#view-form" hx-vals="{{.DownVals}}" hx-target="#lists" hx-swap="innerHTML">&#8595;</button>{{end}}
-      <button type="button" class="small" hx-post="/admin/views/toggle" hx-include="#view-form" hx-vals="{{.PinVals}}" hx-target="#lists" hx-swap="innerHTML">{{if .Pinned}}unpin{{else}}pin{{end}}</button>
-      <button type="button" class="small" hx-post="/admin/views/toggle" hx-include="#view-form" hx-vals="{{.BlockVals}}" hx-target="#lists" hx-swap="innerHTML">{{if .Blocked}}unblock{{else}}block{{end}}</button>
+      {{if .TopVals}}<button type="button" class="small" title="move to top" hx-post="/admin/views/move" hx-vals="{{.TopVals}}">&#10514;</button>{{end}}
+      {{if .UpVals}}<button type="button" class="small" title="move up" hx-post="/admin/views/move" hx-vals="{{.UpVals}}">&#8593;</button>{{end}}
+      {{if .DownVals}}<button type="button" class="small" title="move down" hx-post="/admin/views/move" hx-vals="{{.DownVals}}">&#8595;</button>{{end}}
+      <button type="button" class="small" hx-post="/admin/views/toggle" hx-vals="{{.PinVals}}">{{if .Pinned}}unpin{{else}}pin{{end}}</button>
+      <button type="button" class="small" hx-post="/admin/views/toggle" hx-vals="{{.BlockVals}}">{{if .Blocked}}unblock{{else}}block{{end}}</button>
     </td>
   </tr>{{end}}</tbody>
 </table>
+{{if not .Rows}}<p><em>No channels to list.</em></p>{{end}}
 {{if .Truncated}}<p><em>Showing the first {{len .Rows}}; narrow it with “Find channel”.</em></p>{{end}}{{end}}{{end}}

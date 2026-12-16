@@ -32,7 +32,8 @@ const defaultTunerCount = 1
 var tvgChnoPattern = regexp.MustCompile(`(?i)tvg-chno="(\d+(?:\.\d+)?)"`)
 
 type hdhrChannel struct {
-	number, name, tvgID, link string
+	entry        curation.Entry
+	number, link string
 }
 
 // hdhrLineup lists the live channels of a rewritten playlist. The number is
@@ -65,7 +66,7 @@ func hdhrLineup(body string) []hdhrChannel {
 		} else if number != "" {
 			used[number] = true
 		}
-		channels = append(channels, hdhrChannel{number: number, name: entry.Name, tvgID: entry.TvgID, link: line})
+		channels = append(channels, hdhrChannel{entry: entry, number: number, link: line})
 		keys = append(keys, entry.Key()+"\x00"+entry.Name)
 	}
 	// Only now, so a made-up number can't take one a later channel owns.
@@ -144,10 +145,17 @@ func hdhrChannels(r *http.Request, f *feedService, v *resolvedView) ([]hdhrChann
 	if err != nil {
 		return nil, err
 	}
-	if v != nil {
+	if v == nil {
+		return hdhrLineup(result.body), nil
+	}
+	if !v.Matcher.Ordered() {
 		return hdhrLineup(v.playlist(f, result.body).body), nil
 	}
-	return hdhrLineup(result.body), nil
+	// Numbers are handed out in the feed's order and the view's applied after,
+	// so reordering never decides which channel gets a contested number.
+	channels := hdhrLineup(buildViewPlaylist(result.body, v.Matcher.Unordered(), f.creds, v.Credentials).body)
+	curation.Sort(v.Matcher, channels, func(c hdhrChannel) curation.Entry { return c.entry })
+	return channels, nil
 }
 
 func handleHDHRLineup(w http.ResponseWriter, r *http.Request, f *feedService, v *resolvedView) {
@@ -159,7 +167,7 @@ func handleHDHRLineup(w http.ResponseWriter, r *http.Request, f *feedService, v 
 	base := requestBaseURL(r)
 	lineup := make([]map[string]string, len(channels))
 	for i, c := range channels {
-		lineup[i] = map[string]string{"GuideNumber": c.number, "GuideName": c.name, "URL": applyBaseURL(c.link, base)}
+		lineup[i] = map[string]string{"GuideNumber": c.number, "GuideName": c.entry.Name, "URL": applyBaseURL(c.link, base)}
 	}
 	writeJSON(w, lineup)
 }
@@ -219,8 +227,8 @@ func writeGuide(w io.Writer, guide io.Reader, channels []hdhrChannel) error {
 	out := bufio.NewWriter(w)
 	numbers := map[string][]string{}
 	for _, c := range channels {
-		if c.tvgID != "" {
-			numbers[c.tvgID] = append(numbers[c.tvgID], c.number)
+		if c.entry.TvgID != "" {
+			numbers[c.entry.TvgID] = append(numbers[c.entry.TvgID], c.number)
 		}
 	}
 
@@ -242,7 +250,7 @@ func writeGuide(w io.Writer, guide io.Reader, channels []hdhrChannel) error {
 			out.WriteString(`<channel id="`)
 			escapeXML(out, c.number)
 			out.WriteString(`"><display-name>`)
-			escapeXML(out, c.name)
+			escapeXML(out, c.entry.Name)
 			out.WriteString("</display-name></channel>\n")
 		}
 	}
