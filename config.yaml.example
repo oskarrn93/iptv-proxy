@@ -90,8 +90,9 @@ feeds:
     upstream_url: "http://provider.example.com:8080/get.php?username=UPSTREAM_USER&password=UPSTREAM_PASS&type=m3u_plus&output=ts"
     username: proxyuser1
     password: proxypass1
-    # Streams Plex may open at once through the HDHomeRun tuner (default 1);
-    # match your provider's connection limit.
+    # Streams Plex may open at once per HDHomeRun tuner (default 1). This feed
+    # and each of its views count separately if added to Plex, and the proxy
+    # doesn't cap the total: keep the sum within your provider's limit.
     tuner_count: 1
 
   - name: feed-2
