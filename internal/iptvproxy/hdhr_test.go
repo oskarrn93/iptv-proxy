@@ -182,3 +182,14 @@ func assertWellFormed(t *testing.T, doc string) {
 		}
 	}
 }
+
+type goneClient struct{ *httptest.ResponseRecorder }
+
+func (goneClient) Write([]byte) (int, error) { return 0, io.ErrClosedPipe }
+
+func TestHDHRGuide_DepartedClientIsNotAGuideFailure(t *testing.T) {
+	p, _ := newViewProxy(t, curation.Rules{})
+	view := p.views.List()[0]
+	req := httptest.NewRequest(http.MethodGet, "/hdhr/"+view.Username+"/"+view.Password+"/guide.xml", nil)
+	assert.NotPanics(t, func() { p.Mux().ServeHTTP(goneClient{httptest.NewRecorder()}, req) })
+}

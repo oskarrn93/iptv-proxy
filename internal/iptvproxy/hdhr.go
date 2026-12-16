@@ -176,11 +176,32 @@ func handleHDHRGuide(w http.ResponseWriter, r *http.Request, f *feedService, v *
 		return
 	}
 	w.Header().Set("Content-Type", "application/xml; charset=utf-8")
-	if err := writeGuide(w, bytes.NewReader(epg.body), channels); err != nil {
-		loggerFromContext(r.Context(), f.logger).ErrorContext(r.Context(), "guide filter failed", "error", err)
+	client := &errWriter{w: w}
+	if err := writeGuide(client, bytes.NewReader(epg.body), channels); err != nil {
+		logger := loggerFromContext(r.Context(), f.logger)
+		if client.err != nil || r.Context().Err() != nil {
+			logger.InfoContext(r.Context(), "guide download aborted", "error", err)
+			return
+		}
+		logger.ErrorContext(r.Context(), "guide filter failed", "error", err)
 		// Headers may be sent already; a cut connection can't pass for a complete guide.
 		panic(http.ErrAbortHandler)
 	}
+}
+
+// errWriter remembers a failed write, telling a departed client apart from a
+// bad guide.
+type errWriter struct {
+	w   io.Writer
+	err error
+}
+
+func (e *errWriter) Write(p []byte) (int, error) {
+	n, err := e.w.Write(p)
+	if err != nil {
+		e.err = err
+	}
+	return n, err
 }
 
 // writeGuide copies the programmes of the lineup's channels out of an XMLTV
