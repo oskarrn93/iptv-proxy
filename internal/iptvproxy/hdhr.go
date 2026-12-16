@@ -65,10 +65,7 @@ func (p *Proxy) hdhr(next func(w http.ResponseWriter, r *http.Request, f *feedSe
 			Password: r.PathValue("password"),
 		})
 		if f == nil {
-			// The path holds the password, which must not reach the log.
-			safe := r.Clone(r.Context())
-			safe.URL.Path = "/hdhr"
-			p.rejectUnauthorized(w, safe, candidate)
+			p.rejectUnauthorized(w, r, candidate)
 			return
 		}
 		f.instrument(routeHDHR, requestHost(r), w, func(w http.ResponseWriter) {

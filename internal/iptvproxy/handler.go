@@ -240,8 +240,13 @@ func (p *Proxy) rejectUnauthorized(w http.ResponseWriter, r *http.Request, candi
 		candidate.metrics.authFailures.Inc()
 		logger = logger.With("feed", candidate.name)
 	}
+	path := r.URL.Path
+	// A route that takes the password in its path is logged by its pattern.
+	if r.PathValue("password") != "" {
+		path = r.Pattern
+	}
 	logger.WarnContext(r.Context(), "auth failed",
-		"method", r.Method, "path", r.URL.Path, "remote_addr", r.RemoteAddr, "host", requestHost(r))
+		"method", r.Method, "path", path, "remote_addr", r.RemoteAddr, "host", requestHost(r))
 	http.Error(w, "unauthorized", http.StatusUnauthorized)
 }
 
