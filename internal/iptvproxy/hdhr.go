@@ -8,6 +8,7 @@ import (
 	"bufio"
 	"bytes"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"encoding/xml"
@@ -34,16 +35,19 @@ type hdhrChannel struct {
 }
 
 // hdhrLineup lists the live channels of a rewritten playlist. The number is
-// what Plex stores its channel mapping and recordings against, so it is taken
-// from the channel (tvg-chno, else stream id) rather than its position, which
-// shifts whenever the upstream adds a channel.
+// what Plex stores its channel mapping and recordings against, so it comes from
+// the channel itself (tvg-chno, else stream id, else a hash of its identity),
+// never its position, which shifts whenever the upstream changes the playlist.
 func hdhrLineup(body string) []hdhrChannel {
 	var channels []hdhrChannel
+	var keys []string
 	used := map[string]bool{}
-	next := 1
 	for info, line := range playlistEntries(body) {
 		prefix, _, ok := linkParts(line)
-		if !ok || prefix == "timeshift" || classifySessionKind(prefix) == sessionKindVOD {
+		if !ok || prefix == "timeshift" {
+			continue
+		}
+		if classifySessionKind(prefix) == sessionKindVOD {
 			continue
 		}
 		entry := curation.ParseEntry(info, line)
@@ -51,14 +55,34 @@ func hdhrLineup(body string) []hdhrChannel {
 		if m := tvgChnoPattern.FindStringSubmatch(info); m != nil {
 			number = m[1]
 		}
-		for number == "" || used[number] {
-			number = strconv.Itoa(next)
-			next++
+		if used[number] {
+			number = ""
+		} else if number != "" {
+			used[number] = true
 		}
-		used[number] = true
 		channels = append(channels, hdhrChannel{number: number, name: entry.Name, tvgID: entry.TvgID, link: line})
+		keys = append(keys, entry.Key()+"\x00"+entry.Name)
+	}
+	// Only now, so a made-up number can't take one a later channel owns.
+	for i := range channels {
+		if channels[i].number != "" {
+			continue
+		}
+		n := hashedNumber(keys[i])
+		for used[strconv.Itoa(n)] {
+			n++
+		}
+		channels[i].number = strconv.Itoa(n)
+		used[channels[i].number] = true
 	}
 	return channels
+}
+
+// hashedNumber numbers a channel that has none of its own, above the range
+// tvg-chno and stream ids normally use.
+func hashedNumber(key string) int {
+	sum := sha256.Sum256([]byte(key))
+	return 10_000_000 + int(binary.BigEndian.Uint32(sum[:4])%90_000_000)
 }
 
 // hdhr authenticates a tuner request and runs next as the matched feed or view.

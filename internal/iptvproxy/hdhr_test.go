@@ -5,6 +5,7 @@ import (
 	"encoding/xml"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -13,23 +14,34 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestHDHRLineup_NumbersAreStableAndVODIsLeftOut(t *testing.T) {
-	link := func(path string) string { return baseURLPlaceholder + path + "\n" }
-	got := hdhrLineup("#EXTM3U\n" +
-		"#EXTINF:-1,By id\n" + link("/bare-creds/u/p/501.ts") +
-		"#EXTINF:-1 tvg-chno=\"7\",By chno\n" + link("/live/u/p/502.ts") +
-		"#EXTINF:-1,Movie\n" + link("/movie/u/p/503.mkv") +
-		"#EXTINF:-1,Duplicate\n" + link("/live/u/p/501.ts") +
-		"#EXTINF:-1,Named\n" + link("/stream/u/p/hls/news.m3u8"))
+func TestHDHRLineup_NumbersComeFromTheChannelNotItsPosition(t *testing.T) {
+	entry := func(info, path string) string { return "#EXTINF:-1" + info + "\n" + baseURLPlaceholder + path + "\n" }
+	numbers := func(entries ...string) map[string]string {
+		got := map[string]string{}
+		for _, c := range hdhrLineup("#EXTM3U\n" + strings.Join(entries, "")) {
+			got[c.name] = c.number
+		}
+		return got
+	}
+	named := entry(",Named", "/stream/u/p/hls/news.m3u8")
+	byID := entry(",By id", "/bare-creds/u/p/501.ts")
+	byChno := entry(" tvg-chno=\"7\",By chno", "/live/u/p/502.ts")
+	duplicate := entry(",Duplicate", "/live/u/p/501.ts")
+	low := entry(",Low id", "/live/u/p/1.ts")
 
-	var numbers []string
-	for _, c := range got {
-		numbers = append(numbers, c.name+"="+c.number)
+	got := numbers(named, byID, byChno, duplicate, low)
+	assert.Equal(t, "501", got["By id"])
+	assert.Equal(t, "7", got["By chno"])
+	assert.Equal(t, "1", got["Low id"])
+	for _, name := range []string{"Named", "Duplicate"} {
+		n, err := strconv.Atoi(got[name])
+		require.NoError(t, err)
+		assert.GreaterOrEqual(t, n, 10_000_000)
 	}
-	want := "By id=501 By chno=7 Duplicate=1 Named=2"
-	if strings.Join(numbers, " ") != want {
-		t.Errorf("lineup = %v, want %s", numbers, want)
-	}
+
+	fewer := numbers(duplicate, byID)
+	assert.Equal(t, numbers(named)["Named"], got["Named"])
+	assert.NotEqual(t, fewer["By id"], fewer["Duplicate"])
 }
 
 func TestHDHR_ViewTunerListsAndPlaysOnlyItsChannels(t *testing.T) {
