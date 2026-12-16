@@ -1,7 +1,6 @@
 package iptvproxy
 
 import (
-	"bufio"
 	"encoding/json"
 	"net/http"
 	"strings"
@@ -63,8 +62,7 @@ func TestHDHR_ViewTunerListsAndPlaysOnlyItsChannels(t *testing.T) {
 
 func TestWriteGuide_RenamesAndCopiesPerChannel(t *testing.T) {
 	var out strings.Builder
-	w := bufio.NewWriter(&out)
-	err := writeGuide(w, strings.NewReader(`<?xml version="1.0"?><!DOCTYPE tv SYSTEM "xmltv.dtd"><tv>
+	err := writeGuide(&out, strings.NewReader(`<?xml version="1.0"?><!DOCTYPE tv SYSTEM "xmltv.dtd"><tv>
 <channel id="svt1"><display-name>up</display-name></channel>
 <programme start="1" channel="svt1"><title>News &amp; more</title></programme>
 <programme start="2" channel="other"><title>Dropped</title></programme></tv>`),
@@ -72,7 +70,6 @@ func TestWriteGuide_RenamesAndCopiesPerChannel(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	w.Flush()
 	got := out.String()
 	for _, want := range []string{
 		`<programme start="1" channel="10"><title>News &amp; more</title></programme>`,

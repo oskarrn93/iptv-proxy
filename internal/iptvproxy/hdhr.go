@@ -17,7 +17,6 @@ import (
 	"net/url"
 	"regexp"
 	"strconv"
-	"strings"
 
 	"github.com/oskarrn93/iptv-proxy/internal/iptvproxy/curation"
 )
@@ -38,32 +37,22 @@ func hdhrLineup(body string) []hdhrChannel {
 	var channels []hdhrChannel
 	used := map[string]bool{}
 	next := 1
-	var extinf string
-	for raw := range strings.Lines(body) {
-		line := strings.TrimSpace(raw)
-		switch {
-		case strings.HasPrefix(line, "#EXTINF"):
-			extinf = line
-		case line == "" || strings.HasPrefix(line, "#"):
-		case extinf != "":
-			info := extinf
-			extinf = ""
-			prefix, _, ok := linkParts(line)
-			if !ok || prefix == "timeshift" || classifySessionKind(prefix) == sessionKindVOD {
-				continue
-			}
-			entry := curation.ParseEntry(info, line)
-			number := entry.StreamID
-			if m := tvgChnoPattern.FindStringSubmatch(info); m != nil {
-				number = m[1]
-			}
-			for number == "" || used[number] {
-				number = strconv.Itoa(next)
-				next++
-			}
-			used[number] = true
-			channels = append(channels, hdhrChannel{number: number, name: entry.Name, tvgID: entry.TvgID, link: line})
+	for info, line := range playlistEntries(body) {
+		prefix, _, ok := linkParts(line)
+		if !ok || prefix == "timeshift" || classifySessionKind(prefix) == sessionKindVOD {
+			continue
 		}
+		entry := curation.ParseEntry(info, line)
+		number := entry.StreamID
+		if m := tvgChnoPattern.FindStringSubmatch(info); m != nil {
+			number = m[1]
+		}
+		for number == "" || used[number] {
+			number = strconv.Itoa(next)
+			next++
+		}
+		used[number] = true
+		channels = append(channels, hdhrChannel{number: number, name: entry.Name, tvgID: entry.TvgID, link: line})
 	}
 	return channels
 }
@@ -98,7 +87,7 @@ func writeJSON(w http.ResponseWriter, v any) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 
-func (p *Proxy) handleHDHRDiscover(w http.ResponseWriter, r *http.Request, f *feedService, _ *resolvedView) {
+func handleHDHRDiscover(w http.ResponseWriter, r *http.Request, f *feedService, _ *resolvedView) {
 	// Plex tells tuners apart by DeviceID, so every login needs its own.
 	id := sha256.Sum256([]byte(r.PathValue("username")))
 	base := hdhrBaseURL(r)
@@ -120,7 +109,7 @@ func handleHDHRLineupStatus(w http.ResponseWriter, _ *http.Request, _ *feedServi
 	writeJSON(w, map[string]any{"ScanInProgress": 0, "ScanPossible": 0, "Source": "Cable", "SourceList": []string{"Cable"}})
 }
 
-func (p *Proxy) hdhrChannels(r *http.Request, f *feedService, v *resolvedView) ([]hdhrChannel, error) {
+func hdhrChannels(r *http.Request, f *feedService, v *resolvedView) ([]hdhrChannel, error) {
 	result, err := f.getPlaylist(r.Context(), r.Header)
 	if err != nil {
 		return nil, err
@@ -131,8 +120,8 @@ func (p *Proxy) hdhrChannels(r *http.Request, f *feedService, v *resolvedView) (
 	return hdhrLineup(result.body), nil
 }
 
-func (p *Proxy) handleHDHRLineup(w http.ResponseWriter, r *http.Request, f *feedService, v *resolvedView) {
-	channels, err := p.hdhrChannels(r, f, v)
+func handleHDHRLineup(w http.ResponseWriter, r *http.Request, f *feedService, v *resolvedView) {
+	channels, err := hdhrChannels(r, f, v)
 	if err != nil {
 		writeUpstreamError(w, err)
 		return
@@ -145,25 +134,23 @@ func (p *Proxy) handleHDHRLineup(w http.ResponseWriter, r *http.Request, f *feed
 	writeJSON(w, lineup)
 }
 
-func (p *Proxy) handleHDHRGuide(w http.ResponseWriter, r *http.Request, f *feedService, v *resolvedView) {
-	channels, err := p.hdhrChannels(r, f, v)
+func handleHDHRGuide(w http.ResponseWriter, r *http.Request, f *feedService, v *resolvedView) {
+	channels, err := hdhrChannels(r, f, v)
 	if err != nil {
 		writeUpstreamError(w, err)
 		return
 	}
-	epg, _, _, err := f.epgCache.getOrFetch(f.fetchEPG)
+	epg, err := f.getEPG(r.Context())
 	if err != nil {
 		writeUpstreamError(w, err)
 		return
 	}
 	w.Header().Set("Content-Type", "application/xml; charset=utf-8")
-	out := bufio.NewWriter(w)
-	if err := writeGuide(out, bytes.NewReader(epg.body), channels); err != nil {
+	if err := writeGuide(w, bytes.NewReader(epg.body), channels); err != nil {
 		loggerFromContext(r.Context(), f.logger).ErrorContext(r.Context(), "guide filter failed", "error", err)
 		// Headers may be sent already; a cut connection can't pass for a complete guide.
 		panic(http.ErrAbortHandler)
 	}
-	_ = out.Flush()
 }
 
 type xmltvProgramme struct {
@@ -174,7 +161,8 @@ type xmltvProgramme struct {
 // writeGuide copies the programmes of the lineup's channels out of an XMLTV
 // guide, renaming each channel to its lineup number so Plex maps them unaided.
 // Several channels may share a tvg-id (HD and FHD variants); each gets a copy.
-func writeGuide(out *bufio.Writer, guide io.Reader, channels []hdhrChannel) error {
+func writeGuide(w io.Writer, guide io.Reader, channels []hdhrChannel) error {
+	out := bufio.NewWriter(w)
 	escape := func(s string) {
 		_ = xml.EscapeText(out, []byte(s))
 	}
@@ -204,15 +192,22 @@ func writeGuide(out *bufio.Writer, guide io.Reader, channels []hdhrChannel) erro
 		if !ok || start.Name.Local != "programme" {
 			continue
 		}
-		var prog xmltvProgramme
-		if err := dec.DecodeElement(&prog, &start); err != nil {
-			return err
-		}
 		var channel string
-		for _, a := range prog.Attrs {
+		for _, a := range start.Attr {
 			if a.Name.Local == "channel" {
 				channel = a.Value
 			}
+		}
+		// Decoding allocates; most of a large guide is outside the lineup.
+		if len(numbers[channel]) == 0 {
+			if err := dec.Skip(); err != nil {
+				return err
+			}
+			continue
+		}
+		var prog xmltvProgramme
+		if err := dec.DecodeElement(&prog, &start); err != nil {
+			return err
 		}
 		for _, number := range numbers[channel] {
 			out.WriteString("<programme")
@@ -227,9 +222,12 @@ func writeGuide(out *bufio.Writer, guide io.Reader, channels []hdhrChannel) erro
 			}
 			out.WriteByte('>')
 			out.WriteString(prog.Inner)
-			out.WriteString("</programme>\n")
+			// A write error is sticky; stop parsing once the client is gone.
+			if _, err := out.WriteString("</programme>\n"); err != nil {
+				return err
+			}
 		}
 	}
 	out.WriteString("</tv>\n")
-	return nil
+	return out.Flush()
 }

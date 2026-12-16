@@ -109,10 +109,10 @@ func (p *Proxy) Mux() *http.ServeMux {
 		method, file, _ := strings.Cut(pattern, " ")
 		mux.HandleFunc(method+" /hdhr/{username}/{password}/"+file, p.withRequestLogger(p.hdhr(next)))
 	}
-	tuner("GET discover.json", p.handleHDHRDiscover)
-	tuner("GET lineup.json", p.handleHDHRLineup)
+	tuner("GET discover.json", handleHDHRDiscover)
+	tuner("GET lineup.json", handleHDHRLineup)
 	tuner("GET lineup_status.json", handleHDHRLineupStatus)
-	tuner("GET guide.xml", p.handleHDHRGuide)
+	tuner("GET guide.xml", handleHDHRGuide)
 	// Plex posts here to start a channel scan; there is nothing to scan.
 	tuner("POST lineup.post", func(http.ResponseWriter, *http.Request, *feedService, *resolvedView) {})
 	if p.oidc != nil {
