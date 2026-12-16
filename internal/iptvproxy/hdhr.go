@@ -36,6 +36,10 @@ const (
 	xmltvLayout = "20060102150405 -0700"
 )
 
+// unplacedBase lifts the channels an ordered view hasn't placed above any
+// saved order, by a fixed amount so editing the order doesn't renumber them.
+const unplacedBase = 100_000
+
 var tvgChnoPattern = regexp.MustCompile(`(?i)tvg-chno="(\d+(?:\.\d+)?)"`)
 
 type hdhrChannel struct {
@@ -47,6 +51,7 @@ type hdhrChannel struct {
 // what Plex stores its channel mapping and recordings against, so it comes from
 // the channel itself (tvg-chno, else stream id, else a hash of its identity),
 // never its position, which shifts whenever the upstream changes the playlist.
+// An ordered view is renumbered by orderLineup.
 func hdhrLineup(body string) []hdhrChannel {
 	var channels []hdhrChannel
 	var keys []string
@@ -161,8 +166,24 @@ func hdhrChannels(r *http.Request, f *feedService, v *resolvedView) ([]hdhrChann
 	// Numbers are handed out in the feed's order and the view's applied after,
 	// so reordering never decides which channel gets a contested number.
 	channels := hdhrLineup(buildViewPlaylist(result.body, v.Matcher.Unordered(), f.creds, v.Credentials).body)
-	curation.Sort(v.Matcher, channels, func(c hdhrChannel) curation.Entry { return c.entry })
+	orderLineup(v.Matcher, channels)
 	return channels, nil
+}
+
+// orderLineup sorts and renumbers an ordered view's lineup, since Plex sorts its
+// guide by number. A placed channel takes its place in the saved order, so an absent
+// one leaves a gap; the rest keep their own number above unplacedBase.
+func orderLineup(m *curation.Matcher, channels []hdhrChannel) {
+	curation.Sort(m, channels, func(c hdhrChannel) curation.Entry { return c.entry })
+	placed := map[int]bool{}
+	for i := range channels {
+		if rank := m.Rank(channels[i].entry); rank < m.OrderLen() && !placed[rank] {
+			placed[rank] = true
+			channels[i].number = strconv.Itoa(rank + 1)
+		} else if n, err := strconv.ParseFloat(channels[i].number, 64); err == nil {
+			channels[i].number = strconv.FormatFloat(n+unplacedBase, 'f', -1, 64)
+		}
+	}
 }
 
 func handleHDHRLineup(w http.ResponseWriter, r *http.Request, f *feedService, v *resolvedView) {
@@ -350,11 +371,12 @@ func writeGuide(w io.Writer, guide io.Reader, channels []hdhrChannel, now time.T
 		return io.ErrUnexpectedEOF
 	}
 	writeHeader(nil)
+	blocks := dummyBlocks(now)
 	for _, c := range channels {
 		if covered[c.entry.TvgID] {
 			continue
 		}
-		if err := writeDummyProgrammes(out, c, now); err != nil {
+		if err := writeDummyProgrammes(out, c, blocks); err != nil {
 			return err
 		}
 	}
@@ -362,17 +384,28 @@ func writeGuide(w io.Writer, guide io.Reader, channels []hdhrChannel, now time.T
 	return out.Flush()
 }
 
-// writeDummyProgrammes fills a channel's guide with blocks titled after it.
-// They start on fixed UTC boundaries so a refresh doesn't move them, one block
+// dummyBlocks opens a placeholder programme for each block of the week ahead.
+// Blocks start on fixed UTC boundaries so a refresh doesn't move them, one block
 // back so a recent guide still covers "now".
-func writeDummyProgrammes(out *bufio.Writer, c hdhrChannel, now time.Time) error {
+func dummyBlocks(now time.Time) []string {
+	var blocks []string
 	first := now.UTC().Truncate(dummyBlock).Add(-dummyBlock)
 	for start := first; start.Before(now.Add(dummyAhead)); start = start.Add(dummyBlock) {
-		out.WriteString(`<programme start="` + start.Format(xmltvLayout) + `" stop="` + start.Add(dummyBlock).Format(xmltvLayout) + `" channel="`)
-		escapeXML(out, c.number)
-		out.WriteString(`"><title>`)
-		escapeXML(out, c.entry.Name)
-		if _, err := out.WriteString("</title></programme>\n"); err != nil {
+		blocks = append(blocks, `<programme start="`+start.Format(xmltvLayout)+`" stop="`+start.Add(dummyBlock).Format(xmltvLayout)+`" channel="`)
+	}
+	return blocks
+}
+
+// writeDummyProgrammes fills a channel's guide with blocks titled after it.
+func writeDummyProgrammes(out *bufio.Writer, c hdhrChannel, blocks []string) error {
+	var rest strings.Builder
+	escapeXML(&rest, c.number)
+	rest.WriteString(`"><title>`)
+	escapeXML(&rest, c.entry.Name)
+	rest.WriteString("</title></programme>\n")
+	for _, block := range blocks {
+		out.WriteString(block)
+		if _, err := out.WriteString(rest.String()); err != nil {
 			return err
 		}
 	}
