@@ -32,6 +32,10 @@ func newViewProxy(t *testing.T, rules curation.Rules) (*Proxy, *httptest.Server)
 			io.WriteString(w, viewTestPlaylist)
 			return
 		}
+		if r.URL.Path == "/xmltv.php" {
+			io.WriteString(w, "<tv></tv>")
+			return
+		}
 		if strings.HasSuffix(r.URL.Path, ".m3u8") {
 			w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
 			io.WriteString(w, "#EXTM3U\n#EXTINF:4,\nseg1.ts\n")

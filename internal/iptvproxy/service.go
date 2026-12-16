@@ -3,6 +3,7 @@ package iptvproxy
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -61,6 +62,8 @@ type feedService struct {
 	// rewritten link (see writeStreamURI) and matched against an incoming
 	// /stream request to find the feed again.
 	creds Credentials
+	// tunerCount is what the HDHomeRun emulation advertises (see hdhr.go).
+	tunerCount int
 	// upstreamCreds are the credentials this feed's own upstream_url embeds
 	// (zero if it embeds none).
 	upstreamCreds Credentials
@@ -201,6 +204,7 @@ func newFeedService(cfg FeedConfig, repo *upstreamRepository, logger *slog.Logge
 
 	return &feedService{
 		name:                 cfg.Name,
+		tunerCount:           cmp.Or(cfg.TunerCount, defaultTunerCount),
 		target:               target,
 		timeout:              cfg.Timeout,
 		playlistTimeout:      playlistTimeout,

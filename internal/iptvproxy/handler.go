@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -104,6 +105,16 @@ func (p *Proxy) Mux() *http.ServeMux {
 	mux.HandleFunc("/player_api.php", p.withRequestLogger(p.handleXtreamAPI))
 	mux.HandleFunc("/panel_api.php", p.withRequestLogger(p.handleXtreamAPI))
 	mux.HandleFunc("/share/{token}", p.withRequestLogger(p.handleShare))
+	tuner := func(pattern string, next func(http.ResponseWriter, *http.Request, *feedService, *resolvedView)) {
+		method, file, _ := strings.Cut(pattern, " ")
+		mux.HandleFunc(method+" /hdhr/{username}/{password}/"+file, p.withRequestLogger(p.hdhr(next)))
+	}
+	tuner("GET discover.json", p.handleHDHRDiscover)
+	tuner("GET lineup.json", p.handleHDHRLineup)
+	tuner("GET lineup_status.json", handleHDHRLineupStatus)
+	tuner("GET guide.xml", p.handleHDHRGuide)
+	// Plex posts here to start a channel scan; there is nothing to scan.
+	tuner("POST lineup.post", func(http.ResponseWriter, *http.Request, *feedService, *resolvedView) {})
 	if p.oidc != nil {
 		admin("GET "+oidcLoginPath, p.handleOIDCLogin)
 		admin("GET "+oidcCallbackPath, p.handleOIDCCallback)

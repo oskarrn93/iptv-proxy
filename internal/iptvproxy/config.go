@@ -91,6 +91,9 @@ type FeedConfig struct {
 	// to strip VOD out of an Xtream m3u_plus feed and keep only live channels.
 	// Left empty, every entry is kept.
 	ExcludeGroupPrefixes []string `yaml:"exclude_group_prefixes"`
+	// TunerCount is how many streams Plex may open at once through this feed
+	// or its views (see hdhr.go); match the provider's connection limit.
+	TunerCount int `yaml:"tuner_count" validate:"gte=0"`
 }
 
 // validate reports failures in terms of config.yaml's own keys rather than Go
