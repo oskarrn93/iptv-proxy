@@ -20,6 +20,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/oskarrn93/iptv-proxy/internal/iptvproxy/curation"
 	"golang.org/x/text/encoding/htmlindex"
@@ -28,6 +29,12 @@ import (
 )
 
 const defaultTunerCount = 1
+
+const (
+	dummyBlock  = 4 * time.Hour
+	dummyAhead  = 7 * 24 * time.Hour
+	xmltvLayout = "20060102150405 -0700"
+)
 
 var tvgChnoPattern = regexp.MustCompile(`(?i)tvg-chno="(\d+(?:\.\d+)?)"`)
 
@@ -185,7 +192,7 @@ func handleHDHRGuide(w http.ResponseWriter, r *http.Request, f *feedService, v *
 	}
 	w.Header().Set("Content-Type", "application/xml; charset=utf-8")
 	client := &errWriter{w: w}
-	if err := writeGuide(client, bytes.NewReader(epg.body), channels); err != nil {
+	if err := writeGuide(client, bytes.NewReader(epg.body), channels, time.Now()); err != nil {
 		logger := loggerFromContext(r.Context(), f.logger)
 		if client.err != nil || r.Context().Err() != nil {
 			logger.InfoContext(r.Context(), "guide download aborted", "error", err)
@@ -219,13 +226,16 @@ func (e *errWriter) Write(p []byte) (int, error) {
 // writeGuide copies the programmes of the lineup's channels out of an XMLTV
 // guide, renaming each channel to its lineup number so Plex maps them unaided.
 // Several channels may share a tvg-id (HD and FHD variants); each gets a copy.
+// Plex can't enable a channel without guide data, so one the guide has no
+// programmes for gets placeholder ones.
 //
 // Provider guides are often not quite XML, so parsing is lenient and everything
 // copied is serialized again: passing the source bytes through would hand Plex
 // the same errors.
-func writeGuide(w io.Writer, guide io.Reader, channels []hdhrChannel) error {
+func writeGuide(w io.Writer, guide io.Reader, channels []hdhrChannel, now time.Time) error {
 	out := bufio.NewWriter(w)
 	numbers := map[string][]string{}
+	covered := map[string]bool{} // by tvg-id
 	for _, c := range channels {
 		if c.entry.TvgID != "" {
 			numbers[c.entry.TvgID] = append(numbers[c.entry.TvgID], c.number)
@@ -316,6 +326,7 @@ func writeGuide(w io.Writer, guide io.Reader, channels []hdhrChannel) error {
 			if programme == nil || len(open) >= depth {
 				continue
 			}
+			covered[channel] = true
 			for _, number := range numbers[channel] {
 				out.WriteString("<programme")
 				for _, a := range programme {
@@ -339,8 +350,33 @@ func writeGuide(w io.Writer, guide io.Reader, channels []hdhrChannel) error {
 		return io.ErrUnexpectedEOF
 	}
 	writeHeader(nil)
+	for _, c := range channels {
+		if covered[c.entry.TvgID] {
+			continue
+		}
+		if err := writeDummyProgrammes(out, c, now); err != nil {
+			return err
+		}
+	}
 	out.WriteString("</tv>\n")
 	return out.Flush()
+}
+
+// writeDummyProgrammes fills a channel's guide with blocks titled after it.
+// They start on fixed UTC boundaries so a refresh doesn't move them, one block
+// back so a recent guide still covers "now".
+func writeDummyProgrammes(out *bufio.Writer, c hdhrChannel, now time.Time) error {
+	first := now.UTC().Truncate(dummyBlock).Add(-dummyBlock)
+	for start := first; start.Before(now.Add(dummyAhead)); start = start.Add(dummyBlock) {
+		out.WriteString(`<programme start="` + start.Format(xmltvLayout) + `" stop="` + start.Add(dummyBlock).Format(xmltvLayout) + `" channel="`)
+		escapeXML(out, c.number)
+		out.WriteString(`"><title>`)
+		escapeXML(out, c.entry.Name)
+		if _, err := out.WriteString("</title></programme>\n"); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 var xmlEncodingPattern = regexp.MustCompile(`^(?:\x{FEFF})?<\?xml[^>]*encoding=["']([^"']+)["']`)

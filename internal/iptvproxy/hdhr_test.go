@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/oskarrn93/iptv-proxy/internal/iptvproxy/curation"
 	"github.com/stretchr/testify/assert"
@@ -114,7 +115,7 @@ func TestWriteGuide_RenamesAndCopiesPerChannel(t *testing.T) {
 <channel id="svt1"><display-name>up</display-name></channel>
 <programme start="1" channel="svt1"><title>News &amp; more</title></programme>
 <programme start="2" channel="other"><title>Dropped</title></programme></tv>`),
-		[]hdhrChannel{{number: "10", entry: curation.Entry{Name: "SVT1 HD", TvgID: "svt1"}}, {number: "11", entry: curation.Entry{Name: "SVT1 <FHD>", TvgID: "svt1"}}})
+		[]hdhrChannel{{number: "10", entry: curation.Entry{Name: "SVT1 HD", TvgID: "svt1"}}, {number: "11", entry: curation.Entry{Name: "SVT1 <FHD>", TvgID: "svt1"}}}, time.Time{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -131,6 +132,24 @@ func TestWriteGuide_RenamesAndCopiesPerChannel(t *testing.T) {
 	if strings.Contains(got, "Dropped") || strings.Contains(got, `id="svt1"`) {
 		t.Errorf("guide keeps upstream channels:\n%s", got)
 	}
+}
+
+func TestWriteGuide_FillsChannelsWithoutProgrammes(t *testing.T) {
+	channels := []hdhrChannel{
+		{entry: curation.Entry{Name: "SVT1", TvgID: "svt1"}, number: "10"},
+		{entry: curation.Entry{Name: "No <ID>"}, number: "11"},
+		{entry: curation.Entry{Name: "Not in guide", TvgID: "gone"}, number: "12"},
+	}
+	now := time.Date(2026, 3, 1, 13, 30, 0, 0, time.FixedZone("", 3600))
+
+	var out strings.Builder
+	require.NoError(t, writeGuide(&out, strings.NewReader(`<tv><programme channel="svt1"><title>News</title></programme></tv>`), channels, now))
+
+	got := out.String()
+	assert.Equal(t, 1, strings.Count(got, `channel="10"`))
+	assert.Contains(t, got, `<programme start="20260301080000 +0000" stop="20260301120000 +0000" channel="11"><title>No &lt;ID&gt;</title></programme>`)
+	assert.Contains(t, got, `<programme start="20260308120000 +0000" stop="20260308160000 +0000" channel="12">`)
+	assert.NotContains(t, got, `start="20260308160000 +0000"`)
 }
 
 func TestWriteGuide_ToleratesProviderXML(t *testing.T) {
@@ -159,7 +178,7 @@ func TestWriteGuide_ToleratesProviderXML(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			var out strings.Builder
-			require.NoError(t, writeGuide(&out, strings.NewReader(tc.guide), channels))
+			require.NoError(t, writeGuide(&out, strings.NewReader(tc.guide), channels, time.Time{}))
 			assert.Contains(t, out.String(), tc.want)
 			assertWellFormed(t, out.String())
 		})
@@ -168,7 +187,7 @@ func TestWriteGuide_ToleratesProviderXML(t *testing.T) {
 
 func TestWriteGuide_RejectsTruncatedGuide(t *testing.T) {
 	var out strings.Builder
-	err := writeGuide(&out, strings.NewReader(`<tv><programme channel="other"></programme>`), nil)
+	err := writeGuide(&out, strings.NewReader(`<tv><programme channel="other"></programme>`), nil, time.Time{})
 	assert.ErrorIs(t, err, io.ErrUnexpectedEOF)
 }
 
