@@ -343,3 +343,33 @@ test("revoking a share removes its row", async ({ page }) => {
     await server.close();
   }
 });
+
+test("dragging a preview row onto another asks to move the channel there", async ({ page }) => {
+  const row = (key) => `<tr draggable="true" data-key="${key}"><td>${key}</td></tr>`;
+  let moved;
+  const server = await startServer({
+    "/admin/views/list": () => ({ body: "" }),
+    "/admin/views/editor": () => ({
+      body: `<form id="view-form"><input name="feed" value="f"><div id="lists"></div>
+        <div id="preview"><table>${row("a")}${row("b")}${row("c")}</table></div></form>`,
+    }),
+    "/admin/views/move": (_url, req) => {
+      moved = new Promise((resolve) => {
+        let body = "";
+        req.on("data", (chunk) => (body += chunk));
+        req.on("end", () => resolve(Object.fromEntries(new URLSearchParams(body))));
+      });
+      return { body: "<p>moved</p>" };
+    },
+  });
+  await page.goto(new URL("views", server.url).href);
+  await page.getByRole("button", { name: "New view" }).click();
+
+  await page.locator('tr[data-key="c"]').dragTo(page.locator('tr[data-key="a"]'), {
+    targetPosition: { x: 5, y: 2 },
+  });
+
+  await expect(page.locator("#lists")).toHaveText("moved");
+  expect(await moved).toEqual({ feed: "f", key: "c", ref: "a", after: "false" });
+  await server.close();
+});

@@ -1,12 +1,14 @@
 package iptvproxy
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 
 	"github.com/oskarrn93/iptv-proxy/internal/iptvproxy/curation"
@@ -178,7 +180,11 @@ func scalar(v interface{}) string {
 // filterLiveStreams returns the allowed streams as []interface{}, the shape
 // rewriteXtreamValue walks.
 func filterLiveStreams(streams []map[string]interface{}, groups map[string]string, m *curation.Matcher) []interface{} {
-	out := make([]interface{}, 0, len(streams))
+	type ranked struct {
+		rank   int
+		stream map[string]interface{}
+	}
+	kept := make([]ranked, 0, len(streams))
 	for _, st := range streams {
 		name, _ := st["name"].(string)
 		tvg, _ := st["epg_channel_id"].(string)
@@ -189,8 +195,17 @@ func filterLiveStreams(streams []map[string]interface{}, groups map[string]strin
 			StreamID: scalar(st["stream_id"]),
 		}
 		if m.Allow(entry) {
-			out = append(out, st)
+			kept = append(kept, ranked{m.Rank(entry), st})
 		}
+	}
+	slices.SortStableFunc(kept, func(a, b ranked) int { return cmp.Compare(a.rank, b.rank) })
+	out := make([]interface{}, len(kept))
+	for i, k := range kept {
+		// Many players sort by num rather than by list position.
+		if m.Ordered() {
+			k.stream["num"] = i + 1
+		}
+		out[i] = k.stream
 	}
 	return out
 }

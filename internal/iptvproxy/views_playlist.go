@@ -1,11 +1,13 @@
 package iptvproxy
 
 import (
+	"cmp"
 	"context"
 	"log/slog"
 	"net/http"
 	"net/url"
 	"path"
+	"slices"
 	"strings"
 	"sync"
 
@@ -131,9 +133,18 @@ func linkEnd(s string) int {
 func buildViewPlaylist(body string, m *curation.Matcher, feed, view Credentials) *viewPlaylist {
 	var out strings.Builder
 	out.Grow(len(body))
+	// With a manual order, everything from the first entry on is held back in
+	// blocks to be sorted. Lines between two entries travel with the second.
+	type block struct {
+		rank int
+		text string
+	}
+	var blocks []block
+	var held strings.Builder
+	cur := &out
 	writeLine := func(line string) {
-		out.WriteString(swapLinkCredentials(line, feed, view))
-		out.WriteByte('\n')
+		cur.WriteString(swapLinkCredentials(line, feed, view))
+		cur.WriteByte('\n')
 	}
 
 	// allowed per channel key; a key shared by an allowed and a denied entry
@@ -149,11 +160,15 @@ func buildViewPlaylist(body string, m *curation.Matcher, feed, view Credentials)
 		switch {
 		case strings.HasPrefix(trimmed, "#EXTINF"):
 			extinf = trimmed
+			if m.Ordered() {
+				cur = &held
+			}
 			pending = append(pending[:0], line)
 		case pending != nil && (trimmed == "" || strings.HasPrefix(trimmed, "#")):
 			pending = append(pending, line)
 		case pending != nil:
-			ok := m.Allow(curation.ParseEntry(extinf, trimmed))
+			entry := curation.ParseEntry(extinf, trimmed)
+			ok := m.Allow(entry)
 			// Keyed as the view sees the link, which is how it comes back.
 			swapped := swapLinkCredentials(line, feed, view)
 			if prefix, rest, isLink := linkParts(swapped); isLink {
@@ -167,14 +182,24 @@ func buildViewPlaylist(body string, m *curation.Matcher, feed, view Credentials)
 				for _, p := range pending {
 					writeLine(p)
 				}
-				out.WriteString(swapped)
-				out.WriteByte('\n')
+				cur.WriteString(swapped)
+				cur.WriteByte('\n')
+				if m.Ordered() {
+					blocks = append(blocks, block{m.Rank(entry), held.String()})
+					held.Reset()
+				}
 			}
 			pending = nil
 		default:
 			writeLine(line)
 		}
 	}
+
+	slices.SortStableFunc(blocks, func(a, b block) int { return cmp.Compare(a.rank, b.rank) })
+	for _, b := range blocks {
+		out.WriteString(b.text)
+	}
+	out.WriteString(held.String())
 
 	return &viewPlaylist{body: strings.Clone(out.String()), channels: allowed}
 }

@@ -1,6 +1,7 @@
 package iptvproxy
 
 import (
+	"cmp"
 	_ "embed"
 	"encoding/json"
 	"errors"
@@ -8,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/oskarrn93/iptv-proxy/internal/iptvproxy/curation"
@@ -47,8 +49,8 @@ func (p *Proxy) handleAdminViewList(w http.ResponseWriter, _ *http.Request) {
 	for _, v := range views {
 		rows = append(rows, adminViewRow{
 			Name: v.Name, Feed: v.Feed, Username: v.Username,
-			Summary: fmt.Sprintf("%d include, %d exclude, %d pinned, %d blocked",
-				len(v.Rules.Include), len(v.Rules.Exclude), len(v.Rules.Pinned), len(v.Rules.Blocked)),
+			Summary: fmt.Sprintf("%d include, %d exclude, %d pinned, %d blocked, %d ordered",
+				len(v.Rules.Include), len(v.Rules.Exclude), len(v.Rules.Pinned), len(v.Rules.Blocked), len(v.Rules.Order)),
 		})
 	}
 	renderAdminFragment(w, "view-list", rows)
@@ -58,7 +60,7 @@ func (p *Proxy) handleAdminViewList(w http.ResponseWriter, _ *http.Request) {
 // plain text, one entry per line.
 type adminViewEditor struct {
 	Original, Name, Feed, Username, Password string
-	Include, Exclude, Pinned, Blocked        string
+	Include, Exclude, Pinned, Blocked, Order string
 	Feeds                                    []string
 	PlaylistURL                              string
 }
@@ -83,6 +85,7 @@ func (p *Proxy) handleAdminViewEditor(w http.ResponseWriter, r *http.Request) {
 		ed.Username, ed.Password = v.Username, v.Password
 		ed.Include, ed.Exclude = patternsText(v.Rules.Include), patternsText(v.Rules.Exclude)
 		ed.Pinned, ed.Blocked = strings.Join(v.Rules.Pinned, "\n"), strings.Join(v.Rules.Blocked, "\n")
+		ed.Order = strings.Join(v.Rules.Order, "\n")
 		q := url.Values{"username": {v.Username}, "password": {v.Password}}
 		ed.PlaylistURL = requestBaseURL(r) + "/playlist.m3u8?" + q.Encode()
 	}
@@ -133,6 +136,7 @@ func rulesFromForm(r *http.Request) curation.Rules {
 		Exclude: parsePatterns(r.PostFormValue("exclude")),
 		Pinned:  splitLines(r.PostFormValue("pinned")),
 		Blocked: splitLines(r.PostFormValue("blocked")),
+		Order:   splitLines(r.PostFormValue("order")),
 	}
 }
 
@@ -213,7 +217,95 @@ func (p *Proxy) handleAdminViewToggle(w http.ResponseWriter, r *http.Request) {
 		*other = slices.DeleteFunc(*other, func(k string) bool { return k == key })
 	}
 	w.Header().Set("HX-Trigger", "rules-changed")
-	renderAdminFragment(w, "view-lists", adminViewEditor{Pinned: strings.Join(pinned, "\n"), Blocked: strings.Join(blocked, "\n")})
+	renderAdminFragment(w, "view-lists", adminViewEditor{Pinned: strings.Join(pinned, "\n"), Blocked: strings.Join(blocked, "\n"), Order: r.PostFormValue("order")})
+}
+
+// handleAdminViewMove puts the channel key before the channel ref (after it if
+// "after" is set, first of all if ref is empty) and re-renders the editor's lists.
+func (p *Proxy) handleAdminViewMove(w http.ResponseWriter, r *http.Request) {
+	feed := p.feedByName(r.PostFormValue("feed"))
+	if feed == nil {
+		http.Error(w, "choose a feed", http.StatusUnprocessableEntity)
+		return
+	}
+	rules := rulesFromForm(r)
+	m, err := curation.Compile(rules)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusUnprocessableEntity)
+		return
+	}
+	result, err := feed.getPlaylist(r.Context(), nil)
+	if err != nil {
+		http.Error(w, "could not load the feed's playlist", http.StatusBadGateway)
+		return
+	}
+
+	var shown []string
+	seen := map[string]bool{}
+	for _, e := range inViewOrder(channelEntries(result.body), m) {
+		if key := e.Key(); m.Allow(e) && !seen[key] {
+			seen[key] = true
+			shown = append(shown, key)
+		}
+	}
+	order, ok := moveKey(shown, rules.Order, r.PostFormValue("key"), r.PostFormValue("ref"), r.PostFormValue("after") == "true")
+	if !ok {
+		http.Error(w, "that channel is no longer in the view", http.StatusConflict)
+		return
+	}
+	w.Header().Set("HX-Trigger", "rules-changed")
+	renderAdminFragment(w, "view-lists", adminViewEditor{
+		Pinned: strings.Join(rules.Pinned, "\n"), Blocked: strings.Join(rules.Blocked, "\n"), Order: strings.Join(order, "\n"),
+	})
+}
+
+// moveKey returns the order that results from moving key within shown, the
+// view's channels as they are currently sorted. Only as much of shown as has
+// been placed by hand is stored, so the rest keeps following the upstream.
+func moveKey(shown, order []string, key, ref string, after bool) ([]string, bool) {
+	from := slices.Index(shown, key)
+	if from < 0 {
+		return nil, false
+	}
+	next := slices.Delete(slices.Clone(shown), from, from+1)
+	to := 0
+	if ref != "" {
+		if to = slices.Index(next, ref); to < 0 {
+			return nil, false
+		}
+		if after {
+			to++
+		}
+	}
+	next = slices.Insert(next, to, key)
+
+	end := to
+	for i, k := range next {
+		if i > end && slices.Contains(order, k) {
+			end = i
+		}
+	}
+	next = next[:end+1]
+
+	// A channel that is gone for now keeps its place behind its predecessor.
+	at := 0
+	for _, k := range order {
+		if i := slices.Index(next, k); i >= 0 {
+			at = i + 1
+		} else if !slices.Contains(shown, k) {
+			next = slices.Insert(next, at, k)
+			at++
+		}
+	}
+	return next, true
+}
+
+// inViewOrder sorts entries the way the view lists them.
+func inViewOrder(entries []curation.Entry, m *curation.Matcher) []curation.Entry {
+	if m.Ordered() {
+		slices.SortStableFunc(entries, func(a, b curation.Entry) int { return cmp.Compare(m.Rank(a), m.Rank(b)) })
+	}
+	return entries
 }
 
 type adminPreviewRow struct {
@@ -221,6 +313,8 @@ type adminPreviewRow struct {
 	Allowed            bool
 	Pinned, Blocked    bool
 	PinVals, BlockVals string
+	// Empty where the row can't move that way.
+	TopVals, UpVals, DownVals string
 }
 
 type adminPreview struct {
@@ -247,6 +341,31 @@ func jsonVals(list, key string) string {
 	return string(b)
 }
 
+func moveVals(key, ref string, after bool) string {
+	b, _ := json.Marshal(map[string]string{"key": key, "ref": ref, "after": strconv.FormatBool(after)})
+	return string(b)
+}
+
+// setMoveVals fills each allowed row's move buttons, relative to the allowed
+// rows listed around it, so a filtered list moves channels past what it shows.
+func setMoveVals(rows []adminPreviewRow) {
+	prev := -1
+	for i := range rows {
+		if !rows[i].Allowed {
+			continue
+		}
+		if prev >= 0 {
+			key, prevKey := rows[i].Key, rows[prev].Key
+			if key != prevKey {
+				rows[i].TopVals = moveVals(key, "", false)
+				rows[i].UpVals = moveVals(key, prevKey, false)
+				rows[prev].DownVals = moveVals(prevKey, key, true)
+			}
+		}
+		prev = i
+	}
+}
+
 func (p *Proxy) handleAdminViewPreview(w http.ResponseWriter, r *http.Request) {
 	feed := p.feedByName(r.PostFormValue("feed"))
 	if feed == nil {
@@ -268,7 +387,7 @@ func (p *Proxy) handleAdminViewPreview(w http.ResponseWriter, r *http.Request) {
 	entries := channelEntries(result.body)
 	q := strings.ToLower(strings.TrimSpace(r.PostFormValue("q")))
 	prev := adminPreview{Total: len(entries), Orphans: m.Orphans(entries)}
-	for _, e := range entries {
+	for _, e := range inViewOrder(entries, m) {
 		allowed := m.Allow(e)
 		if allowed {
 			prev.Allowed++
@@ -287,5 +406,6 @@ func (p *Proxy) handleAdminViewPreview(w http.ResponseWriter, r *http.Request) {
 			PinVals: jsonVals("pinned", key), BlockVals: jsonVals("blocked", key),
 		})
 	}
+	setMoveVals(prev.Rows)
 	renderAdminFragment(w, "view-preview", prev)
 }

@@ -5,6 +5,7 @@ package curation
 
 import (
 	"fmt"
+	"math"
 	"path"
 	"regexp"
 	"slices"
@@ -101,6 +102,9 @@ type Rules struct {
 	Exclude []Pattern `json:"exclude,omitempty"`
 	Pinned  []string  `json:"pinned,omitempty"`
 	Blocked []string  `json:"blocked,omitempty"`
+	// Order lists the channels that come first, in this order. It selects
+	// nothing: unlisted channels follow in the playlist's own order.
+	Order []string `json:"order,omitempty"`
 }
 
 type compiledPattern struct {
@@ -112,6 +116,7 @@ type compiledPattern struct {
 type Matcher struct {
 	include, exclude []compiledPattern
 	pinned, blocked  map[string]struct{}
+	rank             map[string]int
 }
 
 // UsesGroup reports whether any pattern looks at the group, so a caller that
@@ -156,7 +161,13 @@ func Compile(r Rules) (*Matcher, error) {
 	if err != nil {
 		return nil, fmt.Errorf("exclude: %w", err)
 	}
-	return &Matcher{inc, exc, set(r.Pinned), set(r.Blocked)}, nil
+	rank := make(map[string]int, len(r.Order))
+	for i, k := range r.Order {
+		if _, ok := rank[k]; !ok {
+			rank[k] = i
+		}
+	}
+	return &Matcher{inc, exc, set(r.Pinned), set(r.Blocked), rank}, nil
 }
 
 func (c compiledPattern) matches(e Entry) bool {
@@ -191,6 +202,21 @@ func (m *Matcher) Allow(e Entry) bool {
 		return false
 	}
 	return len(m.include) == 0 || anyMatch(m.include, e)
+}
+
+// Ordered reports whether the rules reorder anything.
+func (m *Matcher) Ordered() bool { return len(m.rank) > 0 }
+
+// Rank is the sort key of e: a stable sort by it puts the ordered channels
+// first and leaves every other one where the playlist had it.
+func (m *Matcher) Rank(e Entry) int {
+	if len(m.rank) == 0 {
+		return 0
+	}
+	if r, ok := m.rank[e.Key()]; ok {
+		return r
+	}
+	return math.MaxInt
 }
 
 // Orphans returns pinned and blocked keys that no entry in the current
